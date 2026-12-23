@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.24)
+project(random_walk_dungeon LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Link the MinGW runtime statically so the .exe runs by double-clicking,
+# without needing the compiler's bin folder on PATH.
+if(MINGW)
+  add_link_options(-static)
+endif()
+
+function(set_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /utf-8)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endfunction()
+
+# Game rules and generation. No graphics dependency, so tests stay headless.
+add_library(dungeon_core STATIC
+  src/world/Dungeon.cpp
+  src/world/RandomWalkGenerator.cpp
+  src/entities/Adventurer.cpp)
+target_include_directories(dungeon_core PUBLIC src)
+set_warnings(dungeon_core)
+
+include(FetchContent)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(raylib
+  URL https://github.com/raysan5/raylib/archive/02566453880e06bec97f5b8160fa6fe1e98397ca.tar.gz # 6.2
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SYSTEM)
+FetchContent_MakeAvailable(raylib)
+
+add_executable(dungeon WIN32
+  src/main.cpp
+  src/game/Game.cpp
+  src/render/TileRenderer.cpp)
+target_link_libraries(dungeon PRIVATE dungeon_core raylib)
+if(MSVC)
+  target_link_options(dungeon PRIVATE /ENTRY:mainCRTStartup)
+endif()
+set_warnings(dungeon)
+
+enable_testing()
+add_executable(dungeon_tests tests/DungeonTests.cpp)
+target_link_libraries(dungeon_tests PRIVATE dungeon_core)
+set_warnings(dungeon_tests)
+add_test(NAME dungeon_tests COMMAND dungeon_tests)
