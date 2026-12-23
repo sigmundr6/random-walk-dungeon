@@ -1,6 +1,7 @@
 #pragma once
 
 #include "raylib.h"
+#include "sim/Level.h"
 #include "world/Dungeon.h"
 
 #include <string>
@@ -14,6 +15,8 @@ struct Glyph {
 };
 
 Glyph glyphFor(Tile tile);
+Glyph floorGlyphFor(const TileContents& contents, bool visited, bool isExit);
+Color environmentBackground(int environment);
 Glyph adventurerGlyph();
 
 // Draws tiles and text on a grid of kTileSize squares. The raylib window must
@@ -29,6 +32,8 @@ public:
 
     // Column and row are screen positions measured in tiles.
     void drawGlyph(const Glyph& glyph, int column, int row) const;
+    void drawGoldPip(int column, int row) const;
+    void drawOneWayMarker(int column, int row, Direction direction) const;
     void drawText(const std::string& text, int column, int row, Color color) const;
 
 private:

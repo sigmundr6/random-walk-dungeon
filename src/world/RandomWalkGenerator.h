@@ -5,8 +5,8 @@
 #include <cstdint>
 
 struct RandomWalkConfig {
-    int width = 160;
-    int height = 110;
+    int width = 80;
+    int height = 55;
     // Share of the map to carve into floor before stopping.
     double floorFraction = 0.36;
     // Steps each walker takes before a new one starts elsewhere.

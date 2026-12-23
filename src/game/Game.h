@@ -1,8 +1,7 @@
 #pragma once
 
-#include "entities/Adventurer.h"
 #include "render/TileRenderer.h"
-#include "world/Dungeon.h"
+#include "sim/Level.h"
 
 #include <cstdint>
 #include <optional>
@@ -23,17 +22,26 @@ public:
     void draw() const;
 
 private:
+    struct LastMove {
+        int timeSpent = 0;
+        int healthDelta = 0;
+        int goldGained = 0;
+    };
+
     void startDungeon(std::uint64_t seed);
+    void restartLevel();
     void updateMovement(float deltaSeconds);
+    void performMove(Direction direction);
     // Dungeon position of the top left tile on screen.
     Position camera() const;
     void drawHud(Position camera) const;
 
     std::uint64_t seed_;
-    Dungeon dungeon_;
-    Adventurer adventurer_;
+    Level level_;
+    State state_;
     TileRenderer renderer_;
     std::optional<Direction> heldDirection_;
+    std::optional<LastMove> lastMove_;
     float repeatTimer_ = 0;
 };
 

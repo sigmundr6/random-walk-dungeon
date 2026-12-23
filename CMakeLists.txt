@@ -23,7 +23,9 @@ endfunction()
 add_library(dungeon_core STATIC
   src/world/Dungeon.cpp
   src/world/RandomWalkGenerator.cpp
-  src/entities/Adventurer.cpp)
+  src/sim/Level.cpp
+  src/sim/SafeRoute.cpp
+  src/sim/LevelGenerator.cpp)
 target_include_directories(dungeon_core PUBLIC src)
 set_warnings(dungeon_core)
 

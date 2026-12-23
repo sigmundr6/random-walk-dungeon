@@ -1,29 +1,15 @@
 #include "world/RandomWalkGenerator.h"
 
+#include "world/Random.h"
+
 #include <algorithm>
 #include <array>
-#include <random>
 #include <stdexcept>
 #include <vector>
 
 namespace {
 
 constexpr std::array<Position, 4> kDirections{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
-
-// std::mt19937_64 output is fixed by the standard, but the standard
-// distributions are not, so seeds would differ between compilers with those.
-class Random {
-public:
-    explicit Random(std::uint64_t seed) : engine_(seed) {}
-
-    std::size_t below(std::size_t bound) { return static_cast<std::size_t>(engine_() % bound); }
-    bool chance(double probability) {
-        return static_cast<double>(engine_() >> 11) * 0x1.0p-53 < probability;
-    }
-
-private:
-    std::mt19937_64 engine_;
-};
 
 void validate(const RandomWalkConfig& c) {
     if (c.width < 5 || c.height < 5) {

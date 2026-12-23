@@ -7,6 +7,14 @@ namespace {
 constexpr int kFontSize = 16;
 constexpr int kMiddleDot = 0x00B7;
 
+constexpr Color kExitBackground{255, 200, 0, 255};
+constexpr Color kHazardBackground{90, 24, 24, 255};
+constexpr Color kSpringBackground{20, 70, 40, 255};
+constexpr Color kFloorDot{128, 192, 128, 255};
+constexpr Color kMonsterRed{255, 0, 0, 255};
+constexpr Color kPotionGreen{0, 255, 128, 255};
+constexpr Color kGoldYellow{255, 255, 0, 255};
+
 // The Java version asks for bold Monaco. Use it where it exists, otherwise the
 // closest bold monospace font the system has.
 constexpr std::array kFontPaths{
@@ -22,10 +30,32 @@ constexpr std::array kFontPaths{
 Glyph glyphFor(Tile tile) {
     switch (tile) {
         case Tile::Wall: return {'#', {216, 128, 128, 255}, {64, 64, 64, 255}, "wall"};
-        case Tile::Floor: return {kMiddleDot, {128, 192, 128, 255}, BLACK, "floor"};
+        case Tile::Floor: return {kMiddleDot, kFloorDot, BLACK, "floor"};
         case Tile::Nothing: break;
     }
     return {' ', BLACK, BLACK, "nothing"};
+}
+
+Color environmentBackground(int environment) {
+    if (environment < 0) return kHazardBackground;
+    if (environment > 0) return kSpringBackground;
+    return BLACK;
+}
+
+Glyph floorGlyphFor(const TileContents& contents, bool visited, bool isExit) {
+    if (isExit) {
+        return {'E', BLACK, kExitBackground, "exit"};
+    }
+    const Color background = environmentBackground(contents.environment);
+    if (!visited) {
+        if (contents.encounter < 0) return {'M', kMonsterRed, background, "monster"};
+        if (contents.encounter > 0) return {'+', kPotionGreen, background, "potion"};
+        if (contents.gold > 0) return {'$', kGoldYellow, background, "gold"};
+    }
+    const char* description = contents.environment < 0   ? "hazard"
+                              : contents.environment > 0 ? "spring"
+                                                         : "floor";
+    return {kMiddleDot, kFloorDot, background, description};
 }
 
 Glyph adventurerGlyph() { return {'@', WHITE, BLACK, "you"}; }
@@ -66,6 +96,50 @@ void TileRenderer::drawGlyph(const Glyph& glyph, int column, int row) const {
         static_cast<float>(y + (kTileSize - static_cast<int>(bounds.height)) / 2 - info.offsetY)};
     DrawTextCodepoint(font_, glyph.codepoint, position, static_cast<float>(font_.baseSize),
                       glyph.text);
+}
+
+void TileRenderer::drawGoldPip(int column, int row) const {
+    const int x = column * kTileSize + kTileSize - 4;
+    const int y = row * kTileSize;
+    DrawRectangle(x, y, 4, 4, kGoldYellow);
+}
+
+void TileRenderer::drawOneWayMarker(int column, int row, Direction direction) const {
+    const float x = static_cast<float>(column * kTileSize);
+    const float y = static_cast<float>(row * kTileSize);
+    const float size = static_cast<float>(kTileSize);
+    const float cx = x + size * 0.5f;
+    const float cy = y + size * 0.5f;
+    constexpr float kHalf = 3.0f;
+
+    // Vertices are ordered counter-clockwise in screen space (y downward) so
+    // raylib does not back-face cull the triangle.
+    Vector2 v1{};
+    Vector2 v2{};
+    Vector2 v3{};
+    switch (direction) {
+        case Direction::Up:
+            v1 = {cx, y - kHalf};
+            v2 = {cx - kHalf, y + kHalf};
+            v3 = {cx + kHalf, y + kHalf};
+            break;
+        case Direction::Down:
+            v1 = {cx, y + size + kHalf};
+            v2 = {cx + kHalf, y + size - kHalf};
+            v3 = {cx - kHalf, y + size - kHalf};
+            break;
+        case Direction::Left:
+            v1 = {x - kHalf, cy};
+            v2 = {x + kHalf, cy + kHalf};
+            v3 = {x + kHalf, cy - kHalf};
+            break;
+        case Direction::Right:
+            v1 = {x + size + kHalf, cy};
+            v2 = {x + size - kHalf, cy - kHalf};
+            v3 = {x + size - kHalf, cy + kHalf};
+            break;
+    }
+    DrawTriangle(v1, v2, v3, kExitBackground);
 }
 
 void TileRenderer::drawText(const std::string& text, int column, int row, Color color) const {
