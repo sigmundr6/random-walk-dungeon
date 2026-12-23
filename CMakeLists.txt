@@ -29,6 +29,15 @@ add_library(dungeon_core STATIC
 target_include_directories(dungeon_core PUBLIC src)
 set_warnings(dungeon_core)
 
+# Exact solver, reward shaping, and tabular Q-learning (headless).
+add_library(dungeon_agent STATIC
+  src/agent/Reward.cpp
+  src/agent/ExactSolver.cpp
+  src/agent/QLearning.cpp)
+target_include_directories(dungeon_agent PUBLIC src)
+target_link_libraries(dungeon_agent PUBLIC dungeon_core)
+set_warnings(dungeon_agent)
+
 include(FetchContent)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(raylib
@@ -55,3 +64,12 @@ add_executable(dungeon_tests tests/DungeonTests.cpp)
 target_link_libraries(dungeon_tests PRIVATE dungeon_core)
 set_warnings(dungeon_tests)
 add_test(NAME dungeon_tests COMMAND dungeon_tests)
+
+add_executable(agent_tests tests/AgentTests.cpp)
+target_link_libraries(agent_tests PRIVATE dungeon_agent)
+set_warnings(agent_tests)
+add_test(NAME agent_tests COMMAND agent_tests)
+
+add_executable(dungeon_tiny_benchmark src/tools/TinyBenchmark.cpp)
+target_link_libraries(dungeon_tiny_benchmark PRIVATE dungeon_agent)
+set_warnings(dungeon_tiny_benchmark)

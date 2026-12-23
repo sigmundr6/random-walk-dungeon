@@ -113,10 +113,52 @@ To see the layout generator's output as text:
 build/dungeon_tests --print <seed> [floorFraction stepsPerWalker turnChance]
 ```
 
+## Learning agents
+
+`src/agent` validates the rules and reward design on tiny 7x7 dungeons
+(`floorFraction = 0.5`, seeds 0..99) before introducing neural networks:
+
+- **Reward** (`src/agent/Reward.h`): defines `value(s)` as carried gold while
+  `Exploring` and `score(s)` once finished; step reward is `value(after) - value(before)`.
+  Without discounting, episode rewards telescope directly to `score(final)`.
+- **Exact solver** (`src/agent/ExactSolver.h`): `solveExactly` runs label search
+  grouped by `(tile, used-up mask)` with dominance over `(timeLeft, health, gold)`
+  and reverse-Dijkstra time-to-exit pruning. `bestScoreBruteForce` is an independent
+  memoized check with no pruning or dominance.
+- **Tabular Q-learning** (`src/agent/QLearning.h`): exact state keys `(tile,
+  timeLeft, health, gold, used-up mask)`, no discounting,
+  `learningRate = 1.0`, epsilon decaying linearly from `1.0` to `0.0` over `50000`
+  episodes, and backward per-episode updates. Untried moves start at `-gold`, the worst
+  possible outcome; starting at 0 made them tie with a known escape, and the player
+  wandered off. A Q-table belongs to one dungeon and does not transfer to another.
+- **Benchmark** (`src/tools/TinyBenchmark.cpp`): compares Q-learning against the
+  exact solver and a uniformly random baseline (100 episodes per level) across the
+  tiny seeds in parallel, exiting 0 when at least 95% match the optimum.
+
+```
+build/dungeon_tiny_benchmark [levels=100] [episodes=50000]
+```
+
+Measured with the default settings. Seeds 0..99 were used for tuning, seeds 100..1099
+were not (`dungeon_tiny_benchmark 1100`):
+
+| | Seeds 0..99 | Seeds 100..1099 |
+| --- | --- | --- |
+| Best possible score reached | 100/100 | 991/1000 |
+| Share of the best possible gold | 100.0% | 99.8% |
+
+A uniformly random player reaches about 17% of the best possible gold. A dungeon whose
+best score is 0 gives the learner no reason to escape, since dying also scores 0.
+
+A one-way passage can lead to a tile with no way out. The engine leaves such a run
+`Exploring` with no legal moves; the agents count it as losing the gold carried.
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
 - `src/sim`: headless rules, safe route search and level generator (no raylib)
+- `src/agent`: reward shaping, exact solver, tabular Q-learning and tiny-level config
+- `src/tools`: command-line benchmark executable (`dungeon_tiny_benchmark`)
 - `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
 - `src/game`: input handling, game state, and window loop
-- `tests`: checks that run without a window
+- `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`)
