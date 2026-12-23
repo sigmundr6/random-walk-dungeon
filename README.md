@@ -1,8 +1,8 @@
 # Random Walk Dungeon
 
 A tile-based dungeon explorer and planning test bed in C++20, drawn with [raylib](https://www.raylib.com/).
-The look follows an earlier Java project built on StdDraw: 16-pixel character
-tiles on black, with an info panel on the right.
+The map shows monster damage, potion healing, gold, environment effects, and
+move costs directly on the tiles, with a side panel and minimap on the right.
 
 ![A cave with monsters, potions, gold and an exit, and the info panel on the right](docs/screenshot.png)
 
@@ -22,28 +22,37 @@ Pass a seed to replay a dungeon: `build/dungeon 12345`.
 
 ## Controls
 
-| Key | Action |
+| Input | Action |
 | --- | --- |
 | WASD or arrow keys | Move (hold to keep walking) |
+| Mouse wheel over map | Zoom between 16, 24, 32, 48, and 64 px tiles |
+| Left or right drag on map | Pan the camera |
+| Click minimap | Jump the camera there |
+| Tab | Toggle whole-map overview |
+| C | Zoom in and show the leaving costs of every tile |
 | R | Restart the same level |
 | N | New dungeon with a random seed |
 | Esc | Quit |
 
-Point the mouse at a tile to see its effects and leaving costs.
+Point the mouse at a floor tile to see its details and leaving costs.
 
 ## Tile legend
 
-| Symbol | Meaning |
+| Visual | Meaning |
 | --- | --- |
-| `@` | Adventurer |
-| `E` | Exit (black on orange) |
-| `M` | Monster (one-time damage, red) |
-| `+` | Potion (one-time healing, green) |
-| `$` | Gold (one-time pickup, yellow) |
-| Top-right yellow square | Gold on a tile with a monster or potion |
-| Dark red background | Hazard (damage on every entry) |
-| Dark green background | Spring (healing on every entry) |
-| Orange edge triangle | One-way passage pointing in the open direction |
+| Cyan disc | Adventurer |
+| Orange door (`EXIT` at 48 px+) | Exit |
+| Red creature icon and `-N` | Monster (damage once) |
+| Green bottle icon and `+N` | Potion (healing once) |
+| Yellow coin icon and `N` | Gold (pickup once) |
+| Dark red tint and repeat icon | Hazard (damage on every entry) |
+| Dark green tint and repeat icon | Spring (healing on every entry) |
+| Orange edge arrow | One-way passage pointing in the open direction |
+| White edge pill | Time cost of moving there from the adventurer's tile |
+| Dim edge pill | Leaving cost from the hovered tile |
+
+Below 32 px, tiles drop icons and show colored numbers (with a top-right yellow
+pip when a tile also holds gold). Below 12 px, values draw as colored squares.
 
 ## The planning problem
 
@@ -53,6 +62,7 @@ The adventurer knows the whole map and all numbers.
 - Time is spent only by moves. All quantities are integers.
 - Moves are up, down, left and right. There is no wait action.
 - Each open passage costs at least 1 time. Costs can differ by direction.
+- The time limit is 5 times the fastest route that escapes alive (`timeSlack`).
 - `kImpassable` (`-` in the HUD) means that direction is closed.
 - The environment applies on every entry to a tile, including re-entry.
 - Encounters (monster or potion) and gold apply on the first entry only.
@@ -107,6 +117,6 @@ build/dungeon_tests --print <seed> [floorFraction stepsPerWalker turnChance]
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
 - `src/sim`: headless rules, safe route search and level generator (no raylib)
-- `src/render`: tile and text drawing, the only place that knows how tiles look
-- `src/game`: input, camera and info panel
+- `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
+- `src/game`: input handling, game state, and window loop
 - `tests`: checks that run without a window

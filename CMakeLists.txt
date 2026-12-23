@@ -40,7 +40,10 @@ FetchContent_MakeAvailable(raylib)
 add_executable(dungeon WIN32
   src/main.cpp
   src/game/Game.cpp
-  src/render/TileRenderer.cpp)
+  src/render/Text.cpp
+  src/render/Icons.cpp
+  src/render/MapView.cpp
+  src/render/Hud.cpp)
 target_link_libraries(dungeon PRIVATE dungeon_core raylib)
 if(MSVC)
   target_link_options(dungeon PRIVATE /ENTRY:mainCRTStartup)

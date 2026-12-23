@@ -16,7 +16,9 @@ struct LevelConfig {
     int minEncounter = 2, maxEncounter = 8;
     double goldChance = 0.25;
     int minGold = 1, maxGold = 10;
-    double timeSlack = 2.0;  // time limit = ceil(slack * fastest safe time to the exit)
+    // Time limit = ceil(slack * fastest safe time to the exit). Loose enough to
+    // explore, tight enough that collecting everything is out of reach.
+    double timeSlack = 5.0;
 };
 
 Level generateLevel(std::uint64_t seed, const LevelConfig& config = {});

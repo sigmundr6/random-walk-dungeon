@@ -1,10 +1,10 @@
 #include "game/Game.h"
 
+#include "render/Theme.h"
 #include "sim/LevelGenerator.h"
 
 #include <algorithm>
 #include <random>
-#include <string>
 
 namespace {
 
@@ -24,20 +24,20 @@ constexpr MoveKeys kMoveKeys[] = {
     {Direction::Right, KEY_D, KEY_RIGHT},
 };
 
-Direction opposite(Direction d) {
-    switch (d) {
-        case Direction::Up: return Direction::Down;
-        case Direction::Down: return Direction::Up;
-        case Direction::Left: return Direction::Right;
-        case Direction::Right: return Direction::Left;
-    }
-    return d;
-}
+struct Layout {
+    Rectangle mapRect;
+    Rectangle panelRect;
+};
 
-std::string formatCost(int cost) { return cost == kImpassable ? "-" : std::to_string(cost); }
-
-std::string formatSigned(int value) {
-    return value > 0 ? "+" + std::to_string(value) : std::to_string(value);
+Layout currentLayout() {
+    const int screenW = std::max(1, GetScreenWidth());
+    const int screenH = std::max(1, GetScreenHeight());
+    const int mapW = std::max(1, screenW - Hud::kPanelWidth);
+    return {
+        {0.0f, 0.0f, static_cast<float>(mapW), static_cast<float>(screenH)},
+        {static_cast<float>(mapW), 0.0f, static_cast<float>(Hud::kPanelWidth),
+         static_cast<float>(screenH)},
+    };
 }
 
 }  // namespace
@@ -45,7 +45,9 @@ std::string formatSigned(int value) {
 std::uint64_t randomSeed() { return std::random_device{}() % 100'000'000u; }
 
 Game::Game(std::uint64_t seed)
-    : seed_(seed), level_(generateLevel(seed)), state_(level_.initialState()) {}
+    : seed_(seed), level_(generateLevel(seed)), state_(level_.initialState()) {
+    mapView_.centerOn(state_.position);
+}
 
 void Game::startDungeon(std::uint64_t seed) {
     seed_ = seed;
@@ -57,6 +59,9 @@ void Game::restartLevel() {
     state_ = level_.initialState();
     heldDirection_.reset();
     lastMove_.reset();
+    draggingMap_ = false;
+    draggingMinimap_ = false;
+    mapView_.centerOn(state_.position);
 }
 
 void Game::update(float deltaSeconds) {
@@ -68,11 +73,71 @@ void Game::update(float deltaSeconds) {
         restartLevel();
         return;
     }
+
+    const Layout layout = currentLayout();
+    updateCameraAndView(layout.mapRect, layout.panelRect);
+
     if (state_.status != Status::Exploring) {
         heldDirection_.reset();
         return;
     }
     updateMovement(deltaSeconds);
+}
+
+void Game::updateCameraAndView(Rectangle mapRect, Rectangle panelRect) {
+    const Dungeon& dungeon = level_.dungeon();
+
+    if (IsKeyPressed(KEY_TAB)) {
+        mapView_.toggleOverview(mapRect, dungeon, state_.position);
+    }
+    if (IsKeyPressed(KEY_C)) {
+        mapView_.toggleAllCosts(state_.position);
+    }
+
+    const Vector2 mouse = GetMousePosition();
+    const bool overMap = IsCursorOnScreen() && CheckCollisionPointRec(mouse, mapRect);
+
+    const float wheel = GetMouseWheelMove();
+    if (wheel != 0.0f && overMap) {
+        mapView_.zoomStep(wheel, mapRect, dungeon, state_.position);
+    }
+
+    const Rectangle minimap = hud_.minimapRect(panelRect, dungeon);
+    const bool overMinimap = IsCursorOnScreen() && CheckCollisionPointRec(mouse, minimap);
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && overMinimap) {
+        draggingMinimap_ = true;
+    } else if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        draggingMinimap_ = false;
+    }
+
+    if (draggingMinimap_) {
+        const float tileX =
+            ((mouse.x - minimap.x) / std::max(1.0f, minimap.width)) *
+            static_cast<float>(dungeon.width());
+        const float tileY =
+            ((mouse.y - minimap.y) / std::max(1.0f, minimap.height)) *
+            static_cast<float>(dungeon.height());
+        mapView_.panToTile(tileX, tileY, mapRect, dungeon);
+        return;
+    }
+
+    const bool panPressed =
+        IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+    const bool panDown =
+        IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
+
+    if (panPressed && overMap) {
+        draggingMap_ = true;
+        lastMouse_ = mouse;
+    } else if (!panDown) {
+        draggingMap_ = false;
+    }
+
+    if (draggingMap_) {
+        mapView_.panByPixels(mouse.x - lastMouse_.x, mouse.y - lastMouse_.y, mapRect, dungeon);
+        lastMouse_ = mouse;
+    }
 }
 
 void Game::performMove(Direction direction) {
@@ -86,6 +151,7 @@ void Game::performMove(Direction direction) {
         state_.health - prevHealth,
         state_.gold - prevGold,
     };
+    mapView_.centerOn(state_.position);
     if (state_.status != Status::Exploring) {
         heldDirection_.reset();
     }
@@ -109,185 +175,32 @@ void Game::updateMovement(float deltaSeconds) {
         return;
     }
     repeatTimer_ -= deltaSeconds;
-    if (repeatTimer_ <= 0) {
+    if (repeatTimer_ <= 0.0f) {
         repeatTimer_ = kRepeatInterval;
         performMove(*heldDirection_);
     }
 }
 
-Position Game::camera() const {
-    const Position p = state_.position;
-    const Dungeon& dungeon = level_.dungeon();
-    return {std::clamp(p.x - kViewWidth / 2, 0, std::max(0, dungeon.width() - kViewWidth)),
-            std::clamp(p.y - kViewHeight / 2, 0, std::max(0, dungeon.height() - kViewHeight))};
-}
-
 void Game::draw() const {
-    ClearBackground(BLACK);
-    const Position cam = camera();
-    const Dungeon& dungeon = level_.dungeon();
+    ClearBackground(Theme::kNothing);
 
-    for (int row = 0; row < kViewHeight; ++row) {
-        for (int column = 0; column < kViewWidth; ++column) {
-            const Position pos{cam.x + column, cam.y + row};
-            const Tile tile = dungeon.at(pos);
-            if (tile == Tile::Floor) {
-                renderer_.drawGlyph(floorGlyphFor(level_.contents(pos),
-                                                  state_.visited[level_.index(pos)],
-                                                  pos == level_.exit()),
-                                    column, row);
-            } else if (tile != Tile::Nothing) {
-                renderer_.drawGlyph(glyphFor(tile), column, row);
-            }
-        }
-        renderer_.drawGlyph({'|', WHITE, BLACK, "divider"}, kViewWidth, row);
-    }
-
-    for (int row = 0; row < kViewHeight; ++row) {
-        for (int column = 0; column < kViewWidth; ++column) {
-            const Position pos{cam.x + column, cam.y + row};
-            if (!dungeon.isWalkable(pos)) continue;
-            if (state_.visited[level_.index(pos)]) continue;
-            const TileContents& c = level_.contents(pos);
-            if (c.gold > 0 && c.encounter != 0) {
-                renderer_.drawGoldPip(column, row);
-            }
-        }
-    }
-
-    for (int row = 0; row < kViewHeight; ++row) {
-        for (int column = 0; column < kViewWidth; ++column) {
-            const Position pos{cam.x + column, cam.y + row};
-            if (!dungeon.isWalkable(pos)) continue;
-            for (const Direction d : kAllDirections) {
-                const Position next = neighbor(pos, d);
-                if (!dungeon.isWalkable(next)) continue;
-                if (level_.travelTime(pos, d) != kImpassable &&
-                    level_.travelTime(next, opposite(d)) == kImpassable) {
-                    renderer_.drawOneWayMarker(column, row, d);
-                }
-            }
-        }
-    }
-
-    const Position p = state_.position;
-    Glyph player = adventurerGlyph();
-    player.background = environmentBackground(level_.contents(p).environment);
-    renderer_.drawGlyph(player, p.x - cam.x, p.y - cam.y);
-    drawHud(cam);
-}
-
-void Game::drawHud(Position cam) const {
-    const int x = kViewWidth + 2;
-    const Position p = state_.position;
-    const Dungeon& dungeon = level_.dungeon();
-
-    renderer_.drawText("Seed: " + std::to_string(seed_), x, 1, WHITE);
-    renderer_.drawText("Time left: " + std::to_string(state_.timeLeft) + " / " +
-                           std::to_string(level_.timeLimit()),
-                       x, 3, WHITE);
-    renderer_.drawText("Health: " + std::to_string(state_.health) + " / " +
-                           std::to_string(level_.maxHealth()),
-                       x, 4, WHITE);
-    renderer_.drawText("Gold: " + std::to_string(state_.gold), x, 5, GOLD);
-    renderer_.drawText("Position: " + std::to_string(p.x) + ", " + std::to_string(p.y), x, 6,
-                       WHITE);
-
-    if (state_.status == Status::Escaped) {
-        renderer_.drawText("ESCAPED with " + std::to_string(state_.gold) + " gold", x, 8, GREEN);
-    } else if (state_.status == Status::Dead) {
-        renderer_.drawText("YOU DIED", x, 8, RED);
-    } else if (state_.status == Status::Collapsed) {
-        renderer_.drawText("DUNGEON COLLAPSED", x, 8, ORANGE);
-    }
-
-    renderer_.drawText("Moves from here:", x, 10, WHITE);
-    renderer_.drawText("Up " + formatCost(level_.travelTime(p, Direction::Up)) + "  Down " +
-                           formatCost(level_.travelTime(p, Direction::Down)),
-                       x, 11, LIGHTGRAY);
-    renderer_.drawText("Left " + formatCost(level_.travelTime(p, Direction::Left)) + "  Right " +
-                           formatCost(level_.travelTime(p, Direction::Right)),
-                       x, 12, LIGHTGRAY);
-
-    renderer_.drawText("Last move:", x, 14, WHITE);
-    if (lastMove_) {
-        renderer_.drawText("Time: -" + std::to_string(lastMove_->timeSpent), x, 15, LIGHTGRAY);
-        renderer_.drawText("HP: " + formatSigned(lastMove_->healthDelta), x, 16, LIGHTGRAY);
-        renderer_.drawText("Gold: +" + std::to_string(lastMove_->goldGained), x, 17, LIGHTGRAY);
-    } else {
-        renderer_.drawText("(none)", x, 15, GRAY);
-    }
+    const Layout layout = currentLayout();
+    const CameraTransform cam = mapView_.camera(layout.mapRect, level_.dungeon());
 
     const Vector2 mouse = GetMousePosition();
-    const int column = static_cast<int>(mouse.x) / TileRenderer::kTileSize;
-    const int row = static_cast<int>(mouse.y) / TileRenderer::kTileSize;
-
-    renderer_.drawText("Mouseover tile:", x, 19, WHITE);
-    std::string hovered = "nothing";
-    Position target{-1, -1};
-    bool hasFloor = false;
-    if (IsCursorOnScreen() && column < kViewWidth && row < kViewHeight) {
-        target = {cam.x + column, cam.y + row};
-        const Tile tile = dungeon.at(target);
-        hasFloor = tile == Tile::Floor;
-        if (target == p) {
-            hovered = adventurerGlyph().description;
-        } else if (hasFloor) {
-            hovered = floorGlyphFor(level_.contents(target),
-                                    state_.visited[level_.index(target)],
-                                    target == level_.exit())
-                          .description;
-        } else {
-            hovered = glyphFor(tile).description;
-        }
+    std::optional<Position> hoveredTile;
+    if (IsCursorOnScreen() && !draggingMap_ && !draggingMinimap_ &&
+        CheckCollisionPointRec(mouse, layout.mapRect)) {
+        const Position tile = cam.screenToTile(mouse);
+        if (level_.dungeon().isWalkable(tile)) hoveredTile = tile;
     }
 
-    int infoRow = 20;
-    renderer_.drawText(hovered, x, infoRow++, LIGHTGRAY);
-    if (hasFloor) {
-        const TileContents& c = level_.contents(target);
-        const bool visited = state_.visited[level_.index(target)];
-        if (c.environment != 0) {
-            renderer_.drawText("Each entry: " + formatSigned(c.environment) + " HP", x, infoRow++,
-                               LIGHTGRAY);
-        }
-        if (!visited && c.encounter != 0) {
-            renderer_.drawText("First entry: " + formatSigned(c.encounter) + " HP", x, infoRow++,
-                               LIGHTGRAY);
-        }
-        if (!visited && c.gold > 0) {
-            renderer_.drawText("Gold: " + std::to_string(c.gold), x, infoRow++, GOLD);
-        }
-        renderer_.drawText("Leave costs:", x, infoRow++, WHITE);
-        renderer_.drawText("Up " + formatCost(level_.travelTime(target, Direction::Up)) +
-                               "  Down " + formatCost(level_.travelTime(target, Direction::Down)),
-                           x, infoRow++, LIGHTGRAY);
-        renderer_.drawText("Left " + formatCost(level_.travelTime(target, Direction::Left)) +
-                               "  Right " +
-                               formatCost(level_.travelTime(target, Direction::Right)),
-                           x, infoRow++, LIGHTGRAY);
+    mapView_.draw(layout.mapRect, level_, state_, hoveredTile, text_);
+    hud_.drawPanel(layout.panelRect, layout.mapRect, level_, state_, seed_, lastMove_, cam, text_);
+
+    if (state_.status != Status::Exploring) {
+        hud_.drawBanner(layout.mapRect, state_, text_);
+    } else if (hoveredTile) {
+        hud_.drawTooltip(layout.mapRect, level_, state_, *hoveredTile, mouse, text_);
     }
-
-    int legendRow = 34;
-    renderer_.drawText("Legend:", x, legendRow++, WHITE);
-    renderer_.drawGlyph(floorGlyphFor({0, -1, 0}, false, false), x, legendRow);
-    renderer_.drawText("monster", x + 2, legendRow++, GRAY);
-    renderer_.drawGlyph(floorGlyphFor({0, 1, 0}, false, false), x, legendRow);
-    renderer_.drawText("potion", x + 2, legendRow++, GRAY);
-    renderer_.drawGlyph(floorGlyphFor({0, 0, 1}, false, false), x, legendRow);
-    renderer_.drawText("gold", x + 2, legendRow++, GRAY);
-    renderer_.drawGlyph(floorGlyphFor({}, false, true), x, legendRow);
-    renderer_.drawText("exit", x + 2, legendRow++, GRAY);
-    renderer_.drawGlyph(floorGlyphFor({-1, 0, 0}, true, false), x, legendRow);
-    renderer_.drawText("hazard", x + 2, legendRow++, GRAY);
-    renderer_.drawGlyph(floorGlyphFor({1, 0, 0}, true, false), x, legendRow);
-    renderer_.drawText("spring", x + 2, legendRow++, GRAY);
-    renderer_.drawOneWayMarker(x, legendRow, Direction::Right);
-    renderer_.drawText("one-way", x + 2, legendRow++, GRAY);
-
-    renderer_.drawText("WASD / arrows:", x, kViewHeight - 9, GRAY);
-    renderer_.drawText("move", x, kViewHeight - 8, GRAY);
-    renderer_.drawText("R: restart", x, kViewHeight - 6, GRAY);
-    renderer_.drawText("N: new dungeon", x, kViewHeight - 4, GRAY);
-    renderer_.drawText("Esc: quit", x, kViewHeight - 2, GRAY);
 }

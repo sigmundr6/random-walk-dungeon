@@ -22,9 +22,10 @@ int main(int argc, char** argv) {
     }
 
     SetTraceLogLevel(LOG_WARNING);
-    SetConfigFlags(FLAG_VSYNC_HINT);
-    InitWindow(Game::kWindowWidth, Game::kWindowHeight, "Random Walk Dungeon");
+    SetConfigFlags(FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE);
+    InitWindow(Game::kInitialWidth, Game::kInitialHeight, "Random Walk Dungeon");
     if (!IsWindowReady()) return 1;
+    SetWindowMinSize(Game::kMinWidth, Game::kMinHeight);
     SetTargetFPS(60);
     {
         Game game(seed);
