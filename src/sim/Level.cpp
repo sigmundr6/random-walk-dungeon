@@ -171,7 +171,19 @@ bool Level::step(State& s, Direction d) const {
         if (!applyHealth(c.encounter)) return true;
         s.gold += c.gold;
     }
+
+    bool hasMove = false;
+    for (const Direction dir : kAllDirections) {
+        if (travelTime(s.position, dir) != kImpassable) {
+            hasMove = true;
+            break;
+        }
+    }
+    if (!hasMove) {
+        s.timeLeft = 0;
+        s.status = Status::Collapsed;
+    }
     return true;
 }
 
-int score(const State& s) { return s.status == Status::Escaped ? s.gold : 0; }
+int score(const State& s) { return s.status == Status::Escaped ? s.gold + kEscapeBonus : 0; }

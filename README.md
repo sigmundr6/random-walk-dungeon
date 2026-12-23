@@ -80,8 +80,9 @@ Order of events in one move:
 5. If time left is 0, status becomes `Collapsed`. Stop. No tile effects apply.
 6. Apply the environment, clamp to `maxHealth`, and stop as `Dead` if health reaches 0.
 7. If unvisited, mark visited, apply the encounter, clamp, stop as `Dead` if health reaches 0, then collect the gold.
+8. If no legal move leaves this tile, time left becomes 0 and status becomes `Collapsed`.
 
-Score is the gold carried when `status == Status::Escaped`, otherwise 0.
+Score is `gold + kEscapeBonus` (`gold + 1`) when `status == Status::Escaped`, otherwise 0.
 
 ## Using the engine from code
 
@@ -145,20 +146,24 @@ were not (`dungeon_tiny_benchmark 1100`):
 | | Seeds 0..99 | Seeds 100..1099 |
 | --- | --- | --- |
 | Best possible score reached | 100/100 | 991/1000 |
-| Share of the best possible gold | 100.0% | 99.8% |
+| Share of the best possible score | 100.0% | 99.8% |
 
-A uniformly random player reaches about 17% of the best possible gold. A dungeon whose
-best score is 0 gives the learner no reason to escape, since dying also scores 0.
+A uniformly random player reaches about 18% of the best possible score. Escaping with
+no gold scores `kEscapeBonus` (1), so escaping always beats dying or collapsing (0).
 
-A one-way passage can lead to a tile with no way out. The engine leaves such a run
-`Exploring` with no legal moves; the agents count it as losing the gold carried.
+For larger and unseen dungeons, `src/agent` also provides a safe gold-seeking greedy
+baseline (`GreedyPlayer`), fixed-shape map-size-independent observations (`Observation`),
+a multi-threaded batched environment (`BatchEnv`), and a C shared library (`dungeon_env`)
+with a thin Python wrapper (`learn/dungeon_env.py`). Measured with `learn/test_env.py`
+at `N = 512`: ~1.83M env steps/sec on `tiny` and ~95k env steps/sec on `full` (80x55).
 
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
 - `src/sim`: headless rules, safe route search and level generator (no raylib)
-- `src/agent`: reward shaping, exact solver, tabular Q-learning and tiny-level config
+- `src/agent`: reward shaping, exact solver, tabular Q-learning, greedy player, observations, stages, batched env, and C API (`dungeon_env`)
 - `src/tools`: command-line benchmark executable (`dungeon_tiny_benchmark`)
 - `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
 - `src/game`: input handling, game state, and window loop
-- `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`)
+- `learn`: Python `ctypes` wrapper (`dungeon_env.py`) and smoke/speed test (`test_env.py`)
+- `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`, `env_tests`)

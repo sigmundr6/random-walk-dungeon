@@ -29,14 +29,28 @@ add_library(dungeon_core STATIC
 target_include_directories(dungeon_core PUBLIC src)
 set_warnings(dungeon_core)
 
-# Exact solver, reward shaping, and tabular Q-learning (headless).
+# Exact solver, reward shaping, greedy player, observations, batched env, and tabular Q-learning (headless).
 add_library(dungeon_agent STATIC
   src/agent/Reward.cpp
   src/agent/ExactSolver.cpp
-  src/agent/QLearning.cpp)
+  src/agent/QLearning.cpp
+  src/agent/GreedyPlayer.cpp
+  src/agent/Observation.cpp
+  src/agent/BatchEnv.cpp)
 target_include_directories(dungeon_agent PUBLIC src)
 target_link_libraries(dungeon_agent PUBLIC dungeon_core)
 set_warnings(dungeon_agent)
+
+# Shared C library for Python (ctypes) access to the batched environment.
+add_library(dungeon_env SHARED src/agent/env_api.cpp)
+target_compile_definitions(dungeon_env PRIVATE DUNGEON_ENV_EXPORTS)
+target_include_directories(dungeon_env PUBLIC src)
+target_link_libraries(dungeon_env PRIVATE dungeon_agent)
+set_target_properties(dungeon_env PROPERTIES PREFIX "")
+if(MINGW)
+  target_link_options(dungeon_env PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+set_warnings(dungeon_env)
 
 include(FetchContent)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -69,6 +83,11 @@ add_executable(agent_tests tests/AgentTests.cpp)
 target_link_libraries(agent_tests PRIVATE dungeon_agent)
 set_warnings(agent_tests)
 add_test(NAME agent_tests COMMAND agent_tests)
+
+add_executable(env_tests tests/EnvTests.cpp)
+target_link_libraries(env_tests PRIVATE dungeon_agent)
+set_warnings(env_tests)
+add_test(NAME env_tests COMMAND env_tests)
 
 add_executable(dungeon_tiny_benchmark src/tools/TinyBenchmark.cpp)
 target_link_libraries(dungeon_tiny_benchmark PRIVATE dungeon_agent)

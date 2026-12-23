@@ -169,11 +169,11 @@ int main(int argc, char** argv) {
               << ", threads=" << threadCount << "):\n"
               << "  matched optimum: " << matched << '/' << levels << " (" << std::setprecision(1)
               << (100.0 * matched / levels) << "%)\n"
-              << "  gold reached:    " << totalQGold << '/' << totalOptimalGold << " ("
+              << "  score reached:   " << totalQGold << '/' << totalOptimalGold << " ("
               << goldShare << "%)\n"
               << "  escaped alive:   " << escaped << '/' << levels << '\n'
               << "  random baseline: " << std::setprecision(2) << randomMean
-              << " mean gold/level (" << std::setprecision(1) << randomShare
+              << " mean score/level (" << std::setprecision(1) << randomShare
               << "% of optimal)\n"
               << "  total train CPU: " << std::setprecision(2) << totalSeconds << " s\n";
 

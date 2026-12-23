@@ -389,7 +389,8 @@ void Hud::drawBanner(Rectangle mapRect, const State& state, const Text& text) co
     switch (state.status) {
         case Status::Escaped:
             title = "ESCAPED";
-            detail = "Gold: " + std::to_string(state.gold);
+            detail = "Gold: " + std::to_string(state.gold) +
+                     "   Score: " + std::to_string(score(state));
             accent = Theme::kStatusEscaped;
             break;
         case Status::Dead:

@@ -141,7 +141,8 @@ QTable trainQLearning(const Level& level, const QLearningConfig& config) {
             legal[i] = initialMoves[i];
         }
 
-        while (state.status == Status::Exploring && legalCount > 0) {
+        while (state.status == Status::Exploring) {
+            if (legalCount == 0) break;
             Direction chosen = legal[0];
             if (rng.chance(epsilon)) {
                 chosen = legal[rng.below(legalCount)];
@@ -200,10 +201,8 @@ QTable trainQLearning(const Level& level, const QLearningConfig& config) {
             const Transition& tr = episode[i];
             double future = 0.0;
             if (!tr.nextFinished) {
-                future = tr.nextLegalCount == 0
-                             ? initialValue(tr.nextKey.gold)  // stuck for good
-                             : maxActionValue(table.findEntry(tr.nextKey), tr.nextLegal,
-                                              tr.nextLegalCount, tr.nextKey.gold);
+                future = maxActionValue(table.findEntry(tr.nextKey), tr.nextLegal,
+                                        tr.nextLegalCount, tr.nextKey.gold);
             }
             const double target = static_cast<double>(tr.rewardValue) + future;
             double& q = table.ensureEntry(tr.key)[directionIndex(tr.action)];

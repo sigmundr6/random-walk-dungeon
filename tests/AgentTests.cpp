@@ -90,16 +90,11 @@ void testRewardsTelescope() {
             }
             const std::string label =
                 "seed " + std::to_string(seed) + " ep " + std::to_string(ep);
-            if (s.status == Status::Exploring) {
-                // One-way passages can leave a tile with no outgoing move before termination.
-                check(level.legalMoves(s).empty() && sum == s.gold,
-                      label + ": trapped episode rewards sum to carried gold");
-            } else {
-                if (s.status == Status::Escaped) ++escaped;
-                if (s.status == Status::Dead) ++dead;
-                if (s.status == Status::Collapsed) ++collapsed;
-                check(sum == score(s), label + ": rewards telescope to score(final)");
-            }
+            check(s.status != Status::Exploring, label + ": episode always terminates");
+            if (s.status == Status::Escaped) ++escaped;
+            if (s.status == Status::Dead) ++dead;
+            if (s.status == Status::Collapsed) ++collapsed;
+            check(sum == score(s), label + ": rewards telescope to score(final)");
         }
     }
 
@@ -154,7 +149,7 @@ void testHandBuiltLevels() {
         level.setMaxHealth(10);
         level.setTimeLimit(4);
         level.setContents({1, 0}, TileContents{0, 0, 12});
-        verifyHandBuilt("detour fits time", level, 12, true, qConfig);
+        verifyHandBuilt("detour fits time", level, 12 + kEscapeBonus, true, qConfig);
     }
 
     // 2. Same detour, one unit of time too long.
@@ -170,7 +165,7 @@ void testHandBuiltLevels() {
         level.setMaxHealth(10);
         level.setTimeLimit(3);
         level.setContents({1, 0}, TileContents{0, 0, 12});
-        verifyHandBuilt("detour one unit too long", level, 0, true, qConfig);
+        verifyHandBuilt("detour one unit too long", level, kEscapeBonus, true, qConfig);
     }
 
     // 3. Arriving at the exit with exactly 0 time left succeeds.
@@ -179,7 +174,7 @@ void testHandBuiltLevels() {
         level.setTravelTime({0, 0}, Direction::Right, 2);
         level.setTravelTime({1, 0}, Direction::Right, 2);
         level.setContents({1, 0}, TileContents{0, 0, 9});
-        verifyHandBuilt("escape with zero time left", level, 9, true, qConfig);
+        verifyHandBuilt("escape with zero time left", level, 9 + kEscapeBonus, true, qConfig);
     }
 
     // 4. Fatal monster guarding gold.
@@ -194,7 +189,7 @@ void testHandBuiltLevels() {
         level.setTimeLimit(12);
         level.setContents({1, 1}, TileContents{0, -10, 50});
         level.setContents({2, 0}, TileContents{0, 0, 5});
-        verifyHandBuilt("fatal monster guarding gold", level, 5, true, qConfig);
+        verifyHandBuilt("fatal monster guarding gold", level, 5 + kEscapeBonus, true, qConfig);
     }
 
     // 5. Potion worth fetching before fighting a monster guarding gold.
@@ -212,7 +207,7 @@ void testHandBuiltLevels() {
         level.setContents({1, 0}, TileContents{0, -6, 0});
         level.setContents({1, 1}, TileContents{0, 6, 0});
         level.setContents({2, 0}, TileContents{0, -6, 25});
-        verifyHandBuilt("potion worth fetching first", level, 25, true, qConfig);
+        verifyHandBuilt("potion worth fetching first", level, 25 + kEscapeBonus, true, qConfig);
     }
 
     // 6. Spring worth re-entering before passing through a monster twice.
@@ -236,7 +231,7 @@ void testHandBuiltLevels() {
         level.setContents({1, 0}, TileContents{0, -6, 0});
         level.setContents({0, 1}, TileContents{3, 0, 0});
         level.setContents({2, 0}, TileContents{0, -9, 40});
-        verifyHandBuilt("spring worth re-entering", level, 40, true, qConfig);
+        verifyHandBuilt("spring worth re-entering", level, 40 + kEscapeBonus, true, qConfig);
     }
 
     // 7. One-way passage forces detour away from dead-end gold trap.
@@ -260,7 +255,7 @@ void testHandBuiltLevels() {
         level.setContents({1, 1}, TileContents{0, 0, 8});
         // Also close (1,1)->(1,0) so you can't reach (1,0) from bottom either.
         level.setTravelTime({1, 1}, Direction::Up, kImpassable);
-        verifyHandBuilt("one-way trap avoided", level, 8, true, qConfig);
+        verifyHandBuilt("one-way trap avoided", level, 8 + kEscapeBonus, true, qConfig);
     }
 
     // 8. One-way passage where gold is reachable only via the open direction.
@@ -281,13 +276,13 @@ void testHandBuiltLevels() {
         level.setTravelTime({1, 1}, Direction::Left, kImpassable);
         level.setTravelTime({1, 0}, Direction::Down, kImpassable);
         level.setTravelTime({2, 1}, Direction::Left, kImpassable);
-        verifyHandBuilt("one-way passage for gold", level, 11, true, qConfig);
+        verifyHandBuilt("one-way passage for gold", level, 11 + kEscapeBonus, true, qConfig);
     }
 
-    // 9. Level where the only escape scores 0.
+    // 9. Level where the only escape has zero gold (scores escape bonus).
     {
         Level level = makeGrid(3, 1, {0, 0}, {2, 0}, 10, 5);
-        verifyHandBuilt("only escape scores zero", level, 0, true, qConfig);
+        verifyHandBuilt("only escape scores bonus", level, kEscapeBonus, true, qConfig);
     }
 
     // 10. No route escapes alive (fatal tile blocking corridor).
@@ -295,6 +290,21 @@ void testHandBuiltLevels() {
         Level level = makeGrid(3, 1, {0, 0}, {2, 0}, 5, 10);
         level.setContents({1, 0}, TileContents{-10, 0, 20});
         verifyHandBuilt("no escape alive", level, 0, false, qConfig);
+    }
+
+    // 10b. Trapped tile collapses after collecting gold; reward telescopes to 0.
+    {
+        Level level = makeGrid(3, 1, {0, 0}, {2, 0}, 10, 10);
+        level.setContents({1, 0}, TileContents{0, 0, 15});
+        level.setTravelTime({1, 0}, Direction::Left, kImpassable);
+        level.setTravelTime({1, 0}, Direction::Right, kImpassable);
+        State s0 = level.initialState();
+        State s1 = s0;
+        check(level.step(s1, Direction::Right), "step onto stuck tile");
+        check(s1.status == Status::Collapsed && s1.timeLeft == 0 && s1.gold == 15,
+              "stuck tile collects gold then collapses");
+        check(reward(s0, s1) == score(s1) && score(s1) == 0,
+              "reward onto stuck tile telescopes to 0");
     }
 
     // 11. > 32 relevant tiles throws std::invalid_argument.

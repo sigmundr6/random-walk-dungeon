@@ -237,9 +237,10 @@ Solution solveExactly(const Level& level) {
             if (!level.step(next, d)) continue;
 
             if (next.status == Status::Escaped) {
-                if (!foundEscape || next.gold > solution.bestScore) {
+                const int escapedScore = score(next);
+                if (!foundEscape || escapedScore > solution.bestScore) {
                     foundEscape = true;
-                    solution.bestScore = next.gold;
+                    solution.bestScore = escapedScore;
                     bestEscapeParent = entry.id;
                     bestEscapeMove = d;
                 }
@@ -331,9 +332,8 @@ int bestScoreBruteForce(const Level& level) {
 
         const std::vector<Direction> moves = level.legalMoves(s);
         if (moves.empty()) {
-            // Trapped without escaping loses carried gold.
-            memo.emplace(key, -s.gold);
-            return -s.gold;
+            memo.emplace(key, 0);
+            return 0;
         }
 
         int best = std::numeric_limits<int>::min();

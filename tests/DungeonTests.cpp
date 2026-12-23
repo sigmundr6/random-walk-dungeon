@@ -299,10 +299,53 @@ void testLevelRules() {
         check(level.step(s, Direction::Right), "step onto exit at timeLeft 0");
         check(s.status == Status::Escaped && s.timeLeft == 0 && s.position == Position{2, 0},
               "escape at exactly 0 succeeds");
-        check(score(s) == 15, "score equals carried gold on escape");
+        check(score(s) == 15 + kEscapeBonus, "score equals carried gold + escape bonus");
         check(level.legalMoves(s).empty(), "no legal moves after escape");
         const State after = s;
         check(!level.step(s, Direction::Left) && s == after, "step after escape changes nothing");
+    }
+
+    // Escaping with zero gold still receives the escape bonus.
+    {
+        Level level = makeCorridor(2);
+        level.setExit({1, 0});
+        State s = level.initialState();
+        check(level.step(s, Direction::Right), "move straight to exit");
+        check(s.status == Status::Escaped && s.gold == 0, "escaped with zero gold");
+        check(score(s) == kEscapeBonus && kEscapeBonus == 1,
+              "escaping with 0 gold scores kEscapeBonus (1)");
+    }
+
+    // Stuck on a tile with no legal moves: tile effects apply first, then timeLeft=0 and Collapsed.
+    {
+        Level level = makeCorridor(3);
+        level.setExit({2, 0});
+        level.setTravelTime({1, 0}, Direction::Left, kImpassable);
+        level.setTravelTime({1, 0}, Direction::Right, kImpassable);
+        level.setContents({1, 0}, TileContents{-2, 0, 11});
+        State s = level.initialState();
+        check(level.step(s, Direction::Right), "step onto trapped tile is legal");
+        check(s.position == Position{1, 0}, "adventurer moved onto trapped tile");
+        check(s.health == 8 && s.gold == 11 && s.visited[level.index({1, 0})],
+              "tile effects apply before stuck collapse");
+        check(s.timeLeft == 0 && s.status == Status::Collapsed,
+              "stuck tile sets timeLeft to 0 and status to Collapsed");
+        check(score(s) == 0 && level.legalMoves(s).empty(),
+              "stuck collapse scores 0 and leaves no legal moves");
+    }
+
+    // Dying on a stuck tile stays Dead (not overwritten by Collapsed).
+    {
+        Level level = makeCorridor(3);
+        level.setExit({2, 0});
+        level.setTravelTime({1, 0}, Direction::Left, kImpassable);
+        level.setTravelTime({1, 0}, Direction::Right, kImpassable);
+        level.setContents({1, 0}, TileContents{-10, 0, 11});
+        State s = level.initialState();
+        check(level.step(s, Direction::Right), "fatal step onto trapped tile is legal");
+        check(s.status == Status::Dead && s.health == 0 && s.gold == 0,
+              "fatal trapped tile stays Dead without collecting gold");
+        check(score(s) == 0, "score is 0 when dead on trapped tile");
     }
 }
 

@@ -9,15 +9,7 @@
 
 namespace {
 
-constexpr std::size_t kNoParent = std::numeric_limits<std::size_t>::max();
-
-struct Label {
-    std::int64_t time = 0;
-    int health = 0;
-    Position tile;
-    std::size_t parent = kNoParent;
-    Direction move = Direction::Up;
-};
+constexpr std::size_t kNoParent = SafeSearchResult::kNoParent;
 
 struct QueueEntry {
     std::int64_t time = 0;
@@ -34,61 +26,59 @@ struct WorseEntry {
     }
 };
 
-struct SearchResult {
-    std::vector<std::optional<int>> arrivalTimes;
+struct SearchOutput {
+    SafeSearchResult safe;
     std::optional<std::vector<Direction>> routeToExit;
 };
 
-// Conservative Dijkstra search: without tracking visited tiles, apply the
-// environment on every entry, charge monsters on every entry, and ignore
-// potions. Apply environment clamping before the monster hit to match
-// Level::step. Hence replaying the returned route with Level::step is always
-// at least as healthy as the search assumed.
-SearchResult search(const Level& level, bool stopAtExit) {
+// Conservative Dijkstra search: without tracking visited tiles (except when
+// given an existing visited mask for defeated monsters), apply the environment
+// on every entry, charge unvisited monsters on every entry, and ignore potions.
+// Apply environment clamping before the monster hit to match Level::step.
+// Hence replaying the returned route with Level::step is always at least as
+// healthy as the search assumed.
+SearchOutput search(const Level& level, Position start, int startHealth,
+                    const std::vector<bool>* visitedMask, bool stopAtExit) {
     const Dungeon& dungeon = level.dungeon();
     const std::size_t tileCount = static_cast<std::size_t>(dungeon.width()) * dungeon.height();
-    SearchResult result;
-    result.arrivalTimes.assign(tileCount, std::nullopt);
+    SearchOutput output;
+    output.safe.arrivalTimes.assign(tileCount, std::nullopt);
+    output.safe.arrivalLabel.assign(tileCount, kNoParent);
 
-    const Position start = level.start();
-    if (!dungeon.isWalkable(start)) {
-        return result;
+    if (!dungeon.isWalkable(start) || startHealth <= 0) {
+        return output;
     }
 
     const Position exit = level.exit();
     const int maxHealth = level.maxHealth();
 
     std::vector<int> bestHealth(tileCount, 0);
-    std::vector<Label> labels;
+    std::vector<SafeSearchResult::Label>& labels = output.safe.labels;
     std::priority_queue<QueueEntry, std::vector<QueueEntry>, WorseEntry> queue;
 
-    labels.push_back(Label{0, maxHealth, start, kNoParent, Direction::Up});
-    queue.push(QueueEntry{0, maxHealth, 0});
+    const int clampedStartHealth = std::min(startHealth, maxHealth);
+    labels.push_back(SafeSearchResult::Label{0, clampedStartHealth, start, kNoParent, Direction::Up});
+    queue.push(QueueEntry{0, clampedStartHealth, 0});
 
     while (!queue.empty()) {
         const QueueEntry entry = queue.top();
         queue.pop();
 
-        const Label cur = labels[entry.id];
+        const SafeSearchResult::Label cur = labels[entry.id];
         const std::size_t tileIdx = level.index(cur.tile);
         // Skipping non-improving health bounds popped labels to maxHealth per tile.
         if (cur.health <= bestHealth[tileIdx]) continue;
         bestHealth[tileIdx] = cur.health;
 
-        if (!result.arrivalTimes[tileIdx]) {
-            result.arrivalTimes[tileIdx] = static_cast<int>(cur.time);
+        if (!output.safe.arrivalTimes[tileIdx]) {
+            output.safe.arrivalTimes[tileIdx] = cur.time;
+            output.safe.arrivalLabel[tileIdx] = entry.id;
         }
 
         if (cur.tile == exit) {
             if (stopAtExit) {
-                std::vector<Direction> path;
-                for (std::size_t id = entry.id; labels[id].parent != kNoParent;
-                     id = labels[id].parent) {
-                    path.push_back(labels[id].move);
-                }
-                std::ranges::reverse(path);
-                result.routeToExit = std::move(path);
-                return result;
+                output.routeToExit = output.safe.routeToLabel(entry.id);
+                return output;
             }
             continue;
         }
@@ -97,39 +87,78 @@ SearchResult search(const Level& level, bool stopAtExit) {
             const int cost = level.travelTime(cur.tile, d);
             if (cost == kImpassable) continue;
 
-            const std::int64_t nextTime = cur.time + cost;
+            const std::int64_t nextTime = static_cast<std::int64_t>(cur.time) + cost;
             if (nextTime > std::numeric_limits<int>::max()) continue;
 
             const Position nextTile = neighbor(cur.tile, d);
+            const std::size_t nextIdx = level.index(nextTile);
             int nextHealth = cur.health;
             if (nextTile != exit) {
                 const TileContents& c = level.contents(nextTile);
                 std::int64_t h = static_cast<std::int64_t>(nextHealth) + c.environment;
                 if (h <= 0) continue;
                 nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
-                if (c.encounter < 0) {
+                const bool visited =
+                    visitedMask && nextIdx < visitedMask->size() && (*visitedMask)[nextIdx];
+                if (!visited && c.encounter < 0) {
                     h = static_cast<std::int64_t>(nextHealth) + c.encounter;
                     if (h <= 0) continue;
                     nextHealth = static_cast<int>(h);
                 }
             }
 
-            if (nextHealth <= bestHealth[level.index(nextTile)]) continue;
+            if (nextHealth <= bestHealth[nextIdx]) continue;
             const std::size_t nextId = labels.size();
-            labels.push_back(Label{nextTime, nextHealth, nextTile, entry.id, d});
+            labels.push_back(SafeSearchResult::Label{static_cast<int>(nextTime), nextHealth,
+                                                     nextTile, entry.id, d});
             queue.push(QueueEntry{nextTime, nextHealth, nextId});
         }
     }
 
-    return result;
+    return output;
 }
 
 }  // namespace
 
+std::vector<Direction> SafeSearchResult::routeToLabel(std::size_t labelId) const {
+    std::vector<Direction> path;
+    for (std::size_t id = labelId; id != kNoParent && labels[id].parent != kNoParent;
+         id = labels[id].parent) {
+        path.push_back(labels[id].move);
+    }
+    std::ranges::reverse(path);
+    return path;
+}
+
+std::optional<std::vector<Direction>> SafeSearchResult::routeTo(const Level& level,
+                                                                Position target) const {
+    if (!level.dungeon().contains(target)) return std::nullopt;
+    const std::size_t idx = level.index(target);
+    if (idx >= arrivalLabel.size() || arrivalLabel[idx] == kNoParent) return std::nullopt;
+    return routeToLabel(arrivalLabel[idx]);
+}
+
 std::vector<std::optional<int>> safeArrivalTimes(const Level& level) {
-    return search(level, false).arrivalTimes;
+    return search(level, level.start(), level.maxHealth(), nullptr, false).safe.arrivalTimes;
 }
 
 std::optional<std::vector<Direction>> fastestSafeRoute(const Level& level) {
-    return search(level, true).routeToExit;
+    return search(level, level.start(), level.maxHealth(), nullptr, true).routeToExit;
+}
+
+SafeSearchResult safeSearchFrom(const Level& level, const State& state) {
+    if (state.status != Status::Exploring) {
+        SafeSearchResult empty;
+        const std::size_t count =
+            static_cast<std::size_t>(level.dungeon().width()) * level.dungeon().height();
+        empty.arrivalTimes.assign(count, std::nullopt);
+        empty.arrivalLabel.assign(count, kNoParent);
+        return empty;
+    }
+    return search(level, state.position, state.health, &state.visited, false).safe;
+}
+
+std::optional<std::vector<Direction>> fastestSafeRouteFrom(const Level& level, const State& state) {
+    if (state.status != Status::Exploring) return std::nullopt;
+    return search(level, state.position, state.health, &state.visited, true).routeToExit;
 }

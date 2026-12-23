@@ -16,6 +16,9 @@ inline constexpr std::array<Direction, 4> kAllDirections{
 };
 Position neighbor(Position p, Direction d);  // y grows downward
 
+// Bonus added to score upon escaping so escaping with 0 gold beats dying.
+inline constexpr int kEscapeBonus = 1;
+
 // Travel time of a direction that cannot be taken: "infinity".
 inline constexpr int kImpassable = std::numeric_limits<int>::max();
 
