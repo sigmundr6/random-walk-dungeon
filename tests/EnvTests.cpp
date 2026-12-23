@@ -10,6 +10,7 @@
 #include "sim/SafeRoute.h"
 #include "world/Random.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -407,9 +408,48 @@ void testBatchEnvDeterminismAndInvariants() {
     }
 }
 
+void testTrainingLevelsDoNotRepeat() {
+    constexpr int kN = 256;
+    const std::vector<float> weights{1.0f};
+    std::vector<float> near(kN * kNearElements), far(kN * kFarElements);
+    std::vector<float> nums(kN * kNumberFeatures), rewards(kN);
+    std::vector<std::uint8_t> mask(kN * kNumActions), dones(kN);
+    std::vector<std::uint64_t> infoSeed(kN);
+    for (const std::uint64_t envSeed : {1ULL, 1234ULL, 1048577ULL}) {
+        BatchEnv env(kN, 0, envSeed, weights);
+        env.reset(near.data(), far.data(), nums.data(), mask.data());
+        StepBuffers bufs{};
+        bufs.nearOut = near.data();
+        bufs.farOut = far.data();
+        bufs.numbersOut = nums.data();
+        bufs.legalMask = mask.data();
+        bufs.rewards = rewards.data();
+        bufs.dones = dones.data();
+        bufs.infoSeed = infoSeed.data();
+        Random rng(envSeed);
+        std::vector<std::int32_t> actions(kN);
+        std::vector<std::uint64_t> seen;
+        for (int step = 0; step < 100; ++step) {
+            for (int i = 0; i < kN; ++i) {
+                do {
+                    actions[i] = static_cast<std::int32_t>(rng.below(kNumActions));
+                } while (!mask[i * kNumActions + actions[i]]);
+            }
+            env.step(actions.data(), bufs);
+            for (int i = 0; i < kN; ++i) {
+                if (dones[i]) seen.push_back(infoSeed[i]);
+            }
+        }
+        std::ranges::sort(seen);
+        check(seen.size() > 500 && std::ranges::adjacent_find(seen) == seen.end(),
+              "every training episode gets its own level, env seed " + std::to_string(envSeed));
+    }
+}
+
 }  // namespace
 
 int main() {
+    testTrainingLevelsDoNotRepeat();
     testObservationHandBuilt();
     testSafeSearchFromDefeatedMonster();
     testGreedyPlayer();

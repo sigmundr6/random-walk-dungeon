@@ -79,8 +79,9 @@ BatchEnv::BatchEnv(int numEnvs, int numThreads, std::uint64_t seed,
     envs_.resize(static_cast<std::size_t>(numEnvs_));
     for (int i = 0; i < numEnvs_; ++i) {
         std::uint64_t s = seed ^ (static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL);
-        splitMix64(s);
-        envs_[static_cast<std::size_t>(i)].rngState = s;
+        // Store the hash, not the advanced state: nearby environments would otherwise walk
+        // the same sequence a few steps apart and replay each other's levels.
+        envs_[static_cast<std::size_t>(i)].rngState = splitMix64(s);
     }
 
     workers_.reserve(static_cast<std::size_t>(numThreads_ - 1));

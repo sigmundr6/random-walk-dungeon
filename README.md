@@ -157,6 +157,33 @@ a multi-threaded batched environment (`BatchEnv`), and a C shared library (`dung
 with a thin Python wrapper (`learn/dungeon_env.py`). Measured with `learn/test_env.py`
 at `N = 512`: ~1.83M env steps/sec on `tiny` and ~95k env steps/sec on `full` (80x55).
 
+### Training and evaluation (PPO)
+
+Using `C:/Users/Hector/ml-env/Scripts/python.exe` (PyTorch with CUDA, NumPy):
+
+```
+# Tests
+C:/Users/Hector/ml-env/Scripts/python.exe learn/test_env.py
+C:/Users/Hector/ml-env/Scripts/python.exe learn/test_learn.py
+
+# Train with the default curriculum (tiny -> full)
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --total-steps 50000000
+
+# Resume an interrupted or finished run
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --resume --total-steps 100000000
+
+# Tiny-only sanity run
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name tiny_check --stage-weights 1 0 0 0 0 --eval-stages tiny --total-steps 10000000
+
+# Evaluate a checkpoint (seeds 0..999 are held out for final tests)
+C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate.py runs/main/best.pt --levels 1000
+C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate.py runs/main/best.pt --stages tiny small medium large full --levels 1000 --csv runs/main/eval_final.csv
+```
+
+Run outputs (`config.json`, `log.csv`, `eval.csv`, `last.pt`, `best.pt`) are written to
+`runs/<name>/` (git-ignored). Quick evaluation during training uses seeds `10000+`,
+training uses seeds `1000000+`, and final evaluation uses seeds `0..999`.
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
@@ -165,5 +192,5 @@ at `N = 512`: ~1.83M env steps/sec on `tiny` and ~95k env steps/sec on `full` (8
 - `src/tools`: command-line benchmark executable (`dungeon_tiny_benchmark`)
 - `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
 - `src/game`: input handling, game state, and window loop
-- `learn`: Python `ctypes` wrapper (`dungeon_env.py`) and smoke/speed test (`test_env.py`)
+- `learn`: Python `ctypes` wrapper (`dungeon_env.py`), `DungeonNet` (`model.py`), PPO (`ppo.py`), training CLI (`train.py`), evaluator (`evaluate.py`), and tests (`test_env.py`, `test_learn.py`)
 - `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`, `env_tests`)
