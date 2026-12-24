@@ -170,7 +170,7 @@ C:/Users/Hector/ml-env/Scripts/python.exe learn/test_learn.py
 C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --total-steps 50000000
 
 # Train with safe-move masking and a fading greedy teacher
-C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name teacher --safe-mask --teacher-frac 0.03 --teacher-coef 0.5 --teacher-until 0.6 --total-steps 50000000
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name teacher --safe-mask --teacher-frac 0.03 --teacher-coef 0.1 --teacher-until 0.6 --total-steps 50000000
 
 # Resume an interrupted or finished run
 C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --resume --total-steps 100000000
@@ -210,6 +210,28 @@ continued with `--resume --lr 1.4e-4 --lr-end 2e-5`, because most updates were s
 On tiny levels the network reaches 94.1% of the best possible score. It does not beat the
 greedy player on average on any stage. Sampling moves (`--sample`) scores higher on eight of
 the nine stages, most clearly on loose (657.4) and huge (678.4).
+
+#### Results after a second round with varied conditions
+
+The first network continued for 45 million steps with `--grow-from` and `--vary-conditions`,
+which draws the time limit and the share of monsters and hazards anew for every dungeon. Same 1000 levels
+per stage. `--safe-mask` only offers moves that leave a verified safe way out in time.
+
+| Stage | Network | With `--safe-mask` | Greedy player | Masked / greedy | Escapes without / with mask |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tiny (7x7) | 14.7 | 14.8 | 15.1 | 98% | 99.2% / 100.0% |
+| small (12x12) | 45.7 | 46.7 | 48.8 | 96% | 98.0% / 100.0% |
+| medium (20x16) | 92.3 | 94.9 | 99.2 | 96% | 97.2% / 100.0% |
+| large (40x28) | 242.5 | 252.4 | 256.8 | 98% | 95.5% / 100.0% |
+| full (80x55) | 512.0 | 558.5 | 548.7 | 102% | 90.5% / 100.0% |
+| tight (half the time) | 277.2 | 303.0 | 293.0 | 103% | 91.4% / 100.0% |
+| loose (1.6 times the time) | 668.7 | 736.5 | 811.0 | 91% | 89.3% / 100.0% |
+| deadly (more monsters and hazards) | 292.7 | 428.5 | 517.2 | 83% | 64.6% / 100.0% |
+| huge (120x80) | 723.1 | 843.0 | 833.5 | 101% | 84.9% / 100.0% |
+
+With the mask the network beats the greedy player on full, tight and huge. The lead on huge
+(9.6 points, standard error 5.7) is within the noise. The time limits of tight now fall inside the
+training range; loose, deadly and huge remain outside it.
 
 ## Layout
 
