@@ -74,6 +74,8 @@ struct DestSearchBuffers {
     std::int32_t* decCell = nullptr;   // [numGames, 33, 2]
     float* decPolicy = nullptr;        // [numGames, 33]
     std::int32_t* decAction = nullptr; // [numGames]
+    std::int32_t* decGold = nullptr;   // [numGames]
+    float* decScale = nullptr;         // [numGames]
 };
 
 class DestSearch {
@@ -145,6 +147,7 @@ private:
         std::int32_t stage = 0;
         std::int32_t totalGold = 0;
         std::int32_t initialPlayoutScore = 0;
+        bool varyConditions = false;
     };
 
     struct TreeNode {
@@ -192,6 +195,7 @@ private:
         std::int32_t stage = 0;
         std::uint64_t levelSeed = 0;
         float rewardScale = 1.0f;
+        bool episodeVaryConditions = false;
 
         std::int32_t moves = 0;
         std::int32_t decisions = 0;
@@ -250,6 +254,8 @@ private:
         State lastDecState;
         std::array<float, kDestSlots> lastDecPolicy{};
         std::int32_t lastDecAction = 0;
+        std::int32_t lastDecGold = 0;
+        float lastDecScale = 1.0f;
 
         // Per-game diagnostics.
         std::int64_t netEvals = 0;

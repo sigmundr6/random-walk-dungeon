@@ -242,7 +242,9 @@ float DestSearch::sampleGumbel(GameState& g) {
 void DestSearch::startEpisode(GameState& g, std::int32_t stage, std::uint64_t levelSeed) {
     g.stage = stage;
     g.levelSeed = levelSeed;
-    const State initial = g.core.loadLevel(stage, levelSeed, !evalMode_ && config_.varyConditions);
+    const bool vary = !evalMode_ && config_.varyConditions;
+    g.episodeVaryConditions = vary;
+    const State initial = g.core.loadLevel(stage, levelSeed, vary);
     g.rewardScale = std::sqrt(25.0f + static_cast<float>(g.core.cache.totalGold));
     g.moves = 0;
     g.decisions = 0;
@@ -953,6 +955,8 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
         g.lastDecState = root.state;
         g.lastDecPolicy = policy;
         g.lastDecAction = chosen;
+        g.lastDecGold = root.state.gold;
+        g.lastDecScale = g.rewardScale;
     }
 
     const std::uint16_t routeLen = root.routeLen[cu];
@@ -978,6 +982,7 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
             g.stage,
             g.core.cache.totalGold,
             g.initialPlayoutScore,
+            g.episodeVaryConditions,
         };
         if (evalMode_) {
             g.evalFinished = true;
@@ -1015,6 +1020,7 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
             g.stage,
             g.core.cache.totalGold,
             g.initialPlayoutScore,
+            g.episodeVaryConditions,
         };
         if (evalMode_) {
             g.evalFinished = true;
@@ -1351,6 +1357,8 @@ void DestSearch::advance(int prevCount, const float* prevLogits, const float* pr
                                 kDestSlots * sizeof(float));
                 }
                 if (out.decAction) out.decAction[ur] = g.lastDecAction;
+                if (out.decGold) out.decGold[ur] = g.lastDecGold;
+                if (out.decScale) out.decScale[ur] = g.lastDecScale;
 
                 if (out.decNear || out.decFar || out.decNumbers || out.decMask || out.decCand ||
                     out.decPair || out.decCell) {
@@ -1359,7 +1367,7 @@ void DestSearch::advance(int prevCount, const float* prevLogits, const float* pr
                     if (g.hasDone) {
                         DestSlot tmp;
                         (void)tmp.loadLevel(g.lastDoneInfo.stage, g.lastDoneInfo.seed,
-                                            !evalMode_ && config_.varyConditions);
+                                            g.lastDoneInfo.varyConditions);
                         if (out.decNear && out.decFar && out.decNumbers) {
                             tmp.writeObservation(g.lastDecState,
                                                  out.decNear + ur * kNearElements,

@@ -636,7 +636,8 @@ DUNGEON_API int dungeon_search_advance(
     int32_t* dec_count_out, int32_t* dec_game_ids_out,
     float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
     uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
-    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out) {
+    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out,
+    int32_t* dec_gold_out, float* dec_scale_out) {
     clearError();
     if (!search) {
         setError("search is null");
@@ -675,6 +676,8 @@ DUNGEON_API int dungeon_search_advance(
         b.decCell = dec_cell_out;
         b.decPolicy = dec_policy_out;
         b.decAction = dec_action_out;
+        b.decGold = dec_gold_out;
+        b.decScale = dec_scale_out;
         search->impl.advance(prev_count, prev_logits, prev_values, b);
         return 0;
     } catch (const std::exception& e) {

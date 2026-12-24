@@ -61,6 +61,8 @@ struct SearchBuffersStorage {
     std::vector<std::int32_t> decCell;
     std::vector<float> decPolicy;
     std::vector<std::int32_t> decAction;
+    std::vector<std::int32_t> decGold;
+    std::vector<float> decScale;
 
     std::vector<float> logits;
     std::vector<float> values;
@@ -98,6 +100,8 @@ struct SearchBuffersStorage {
             decCell.resize(un * kDestCellElements);
             decPolicy.resize(un * kDestSlots);
             decAction.resize(un);
+            decGold.resize(un);
+            decScale.resize(un);
         }
 
         logits.resize(un * kDestSlots);
@@ -140,6 +144,8 @@ struct SearchBuffersStorage {
             b.decCell = decCell.data();
             b.decPolicy = decPolicy.data();
             b.decAction = decAction.data();
+            b.decGold = decGold.data();
+            b.decScale = decScale.data();
         }
         return b;
     }
@@ -699,6 +705,196 @@ void testMemoryBoundAndSequentialHalvingBudget() {
     }
 }
 
+void testDecGoldScaleAndVaryConditions() {
+    std::cout << "testDecGoldScaleAndVaryConditions..." << std::endl;
+
+    // 1. Check decGold, decScale, and per-episode monotonicity across mixed stages.
+    {
+        constexpr int n = 8;
+        DestSearchConfig cfg;
+        cfg.sims = 4;
+        cfg.topM = 4;
+        cfg.leafMode = DestLeafMode::Value;
+        cfg.backupMode = DestBackupMode::Mean;
+        cfg.gumbelScale = 1.0f;
+        cfg.seed = 2026;
+        cfg.varyConditions = true;
+
+        DestSearch search(n, 2, cfg, {0.4f, 0.4f, 0.2f, 0.0f, 0.0f});
+        search.reset();
+        SearchBuffersStorage buf(n, true);
+
+        struct PendingRec {
+            std::int32_t gold;
+            float scale;
+        };
+        std::vector<std::vector<PendingRec>> pending(n);
+        int prev = 0;
+        int doneEpisodes = 0;
+
+        for (int step = 0; step < 500 && doneEpisodes < 16; ++step) {
+            search.advance(prev, prev ? buf.logits.data() : nullptr,
+                           prev ? buf.values.data() : nullptr, buf.view(true));
+
+            for (int r = 0; r < buf.decCount; ++r) {
+                const int gid = buf.decGameIds[static_cast<std::size_t>(r)];
+                const std::int32_t g = buf.decGold[static_cast<std::size_t>(r)];
+                const float sc = buf.decScale[static_cast<std::size_t>(r)];
+                if (pending[static_cast<std::size_t>(gid)].empty()) {
+                    check(g == 0, "first decision gold != 0");
+                } else {
+                    const PendingRec& back = pending[static_cast<std::size_t>(gid)].back();
+                    check(g >= back.gold, "decGold decreased within episode");
+                    check(std::abs(sc - back.scale) < 1e-6f, "decScale changed within episode");
+                }
+                pending[static_cast<std::size_t>(gid)].push_back(PendingRec{g, sc});
+            }
+
+            for (int r = 0; r < buf.doneCount; ++r) {
+                const int gid = buf.doneGameIds[static_cast<std::size_t>(r)];
+                const auto& recs = pending[static_cast<std::size_t>(gid)];
+                const int epDecs = buf.doneDecisions[static_cast<std::size_t>(r)];
+                const float expectedScale =
+                    std::sqrt(25.0f + static_cast<float>(buf.doneTotalGold[static_cast<std::size_t>(r)]));
+                check(static_cast<int>(recs.size()) == epDecs,
+                      "pending count != doneDecisions: " + std::to_string(recs.size()) + " vs " +
+                          std::to_string(epDecs));
+                for (const PendingRec& rec : recs) {
+                    check(std::abs(rec.scale - expectedScale) < 1e-5f,
+                          "decScale mismatch vs sqrt(25 + doneTotalGold)");
+                }
+                pending[static_cast<std::size_t>(gid)].clear();
+                ++doneEpisodes;
+            }
+
+            if (buf.evalCount > 0) fillFavorSlot1(buf, true);
+            prev = buf.evalCount;
+        }
+        check(doneEpisodes >= 16, "expected at least 16 completed episodes");
+    }
+
+    // 2. Toggle varyConditions mid-run and confirm finished-level obs rebuilds with
+    //    the episode's original varyConditions flag, not the current config value.
+    for (bool initialVary : {true, false}) {
+        constexpr int n = 8;
+        DestSearchConfig cfg;
+        cfg.sims = 0;
+        cfg.topM = 4;
+        cfg.leafMode = DestLeafMode::Value;
+        cfg.backupMode = DestBackupMode::Mean;
+        cfg.gumbelScale = 0.0f;
+        cfg.seed = initialVary ? 1111 : 2222;
+        cfg.varyConditions = initialVary;
+
+        DestSearch search(n, 2, cfg, {1.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+        search.reset();
+        // Flip varyConditions immediately after reset; active episodes were loaded with initialVary.
+        search.setVaryConditions(!initialVary);
+
+        SearchBuffersStorage buf(n, true);
+        int prev = 0;
+        int checkedDone = 0;
+        int differedFromFlipped = 0;
+        std::vector<bool> firstDone(n, false);
+        std::vector<std::vector<std::int32_t>> actionsPerGame(n);
+
+        for (int step = 0; step < 200 && checkedDone < n; ++step) {
+            search.advance(prev, prev ? buf.logits.data() : nullptr,
+                           prev ? buf.values.data() : nullptr, buf.view(true));
+
+            // Index decision rows emitted in this advance call by game id.
+            std::vector<int> decRowOf(n, -1);
+            for (int r = 0; r < buf.decCount; ++r) {
+                const int gid = buf.decGameIds[static_cast<std::size_t>(r)];
+                decRowOf[static_cast<std::size_t>(gid)] = r;
+                if (!firstDone[static_cast<std::size_t>(gid)]) {
+                    actionsPerGame[static_cast<std::size_t>(gid)].push_back(
+                        buf.decAction[static_cast<std::size_t>(r)]);
+                }
+            }
+
+            for (int r = 0; r < buf.doneCount; ++r) {
+                const int gid = buf.doneGameIds[static_cast<std::size_t>(r)];
+                if (firstDone[static_cast<std::size_t>(gid)]) continue;
+                firstDone[static_cast<std::size_t>(gid)] = true;
+                const int dr = decRowOf[static_cast<std::size_t>(gid)];
+                check(dr >= 0, "done game missing its last decision row in same advance()");
+                if (dr < 0) continue;
+                const std::size_t udr = static_cast<std::size_t>(dr);
+                const std::int32_t st = buf.doneStage[static_cast<std::size_t>(r)];
+                const std::uint64_t sd = buf.doneSeed[static_cast<std::size_t>(r)];
+
+                // Verify that the emitted decScale and rebuilt obs match the level loaded with initialVary.
+                DestSlot origSlot;
+                State sOrig = origSlot.loadLevel(st, sd, initialVary);
+                const auto& acts = actionsPerGame[static_cast<std::size_t>(gid)];
+                check(static_cast<int>(acts.size()) ==
+                          buf.doneDecisions[static_cast<std::size_t>(r)],
+                      "recorded actions count != doneDecisions");
+                for (std::size_t k = 0; k + 1 < acts.size(); ++k) {
+                    origSlot.buildCandidates(sOrig, nullptr, nullptr, nullptr, nullptr);
+                    State nxt;
+                    origSlot.replayRoute(sOrig, origSlot.routes[static_cast<std::size_t>(acts[k])],
+                                         nxt);
+                    sOrig = nxt;
+                }
+
+                const float origScale =
+                    std::sqrt(25.0f + static_cast<float>(origSlot.cache.totalGold));
+                check(std::abs(buf.decScale[udr] - origScale) < 1e-5f,
+                      "done episode scale mismatch with initialVary=" +
+                          std::to_string(initialVary));
+
+                std::vector<float> n0(kNearElements), f0(kFarElements), u0(kNumberFeatures);
+                std::vector<std::uint8_t> m0(kDestSlots);
+                std::vector<float> c0(kDestCandElements), p0(kDestPairElements);
+                std::vector<std::int32_t> ce0(kDestCellElements);
+                origSlot.writeObservation(sOrig, n0.data(), f0.data(), u0.data());
+                origSlot.buildCandidates(sOrig, m0.data(), c0.data(), p0.data(), ce0.data());
+
+                check(std::memcmp(buf.decNear.data() + udr * kNearElements, n0.data(),
+                                  kNearElements * sizeof(float)) == 0,
+                      "rebuilt decNear mismatch with initialVary");
+                check(std::memcmp(buf.decFar.data() + udr * kFarElements, f0.data(),
+                                  kFarElements * sizeof(float)) == 0,
+                      "rebuilt decFar mismatch with initialVary");
+                check(std::memcmp(buf.decNumbers.data() + udr * kNumberFeatures, u0.data(),
+                                  kNumberFeatures * sizeof(float)) == 0,
+                      "rebuilt decNumbers mismatch with initialVary");
+                check(std::memcmp(buf.decMask.data() + udr * kDestSlots, m0.data(),
+                                  kDestSlots) == 0,
+                      "rebuilt decMask mismatch with initialVary");
+                check(std::memcmp(buf.decCand.data() + udr * kDestCandElements, c0.data(),
+                                  kDestCandElements * sizeof(float)) == 0,
+                      "rebuilt decCand mismatch with initialVary");
+                check(std::memcmp(buf.decPair.data() + udr * kDestPairElements, p0.data(),
+                                  kDestPairElements * sizeof(float)) == 0,
+                      "rebuilt decPair mismatch with initialVary");
+                check(std::memcmp(buf.decCell.data() + udr * kDestCellElements, ce0.data(),
+                                  kDestCellElements * sizeof(std::int32_t)) == 0,
+                      "rebuilt decCell mismatch with initialVary");
+
+                // Confirm that rebuilding the same (stage, seed) with the toggled flag produces
+                // a different observation on at least one game.
+                DestSlot flipSlot;
+                (void)flipSlot.loadLevel(st, sd, !initialVary);
+                if (flipSlot.level.maxHealth() != origSlot.level.maxHealth() ||
+                    flipSlot.cache.totalGold != origSlot.cache.totalGold ||
+                    flipSlot.level.timeLimit() != origSlot.level.timeLimit()) {
+                    ++differedFromFlipped;
+                }
+                ++checkedDone;
+            }
+
+            if (buf.evalCount > 0) fillFavorSlot1(buf, false);
+            prev = buf.evalCount;
+        }
+        check(checkedDone == n, "expected all games to finish their first episode");
+        check(differedFromFlipped > 0,
+              "expected toggled varyConditions to differ from initialVary on at least one game");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -708,6 +904,7 @@ int main() {
     testTinyOptimality();
     testDeterminismAcrossThreads();
     testMemoryBoundAndSequentialHalvingBudget();
+    testDecGoldScaleAndVaryConditions();
 
     if (g_failures == 0) {
         std::cout << "ALL SEARCH TESTS PASSED\n";

@@ -311,6 +311,23 @@ DUNGEON_ENV_LIB=$PWD/build/next/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/p
 DUNGEON_ENV_LIB=$PWD/build/next/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_search.py runs/dest/step2_dest.pt --stages small large full --levels 1000 --seed-start 0 --sims 32 --top 16 --leaf playout --backup max --games-parallel 256 --num-threads 8 --csv runs/search_eval.csv
 ```
 
+#### Training on search results
+
+`learn/train_search.py` runs expert iteration (Gumbel AlphaZero style) on top of a `DestNet`
+checkpoint, fitting the policy head to the search's improved policy and the value head to the
+episode's final return:
+
+```
+# Tests
+DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/test_search_train.py
+
+# Train starting from step2_dest.pt
+DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name search_train --init runs/dest/step2_dest.pt --vary-conditions --sims 32 --top 16 --leaf value --backup mean --gumbel 1.0 --num-games 512 --num-threads 8 --max-nodes 4096
+
+# Resume an interrupted or time-limited run (replay window refills before learning)
+DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name search_train --vary-conditions --resume
+```
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
@@ -319,5 +336,5 @@ DUNGEON_ENV_LIB=$PWD/build/next/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/p
 - `src/tools`: command-line benchmark executable (`dungeon_tiny_benchmark`)
 - `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
 - `src/game`: input handling, game state, and window loop
-- `learn`: Python `ctypes` wrapper (`dungeon_env.py`), `DungeonNet` (`model.py`), PPO (`ppo.py`), training CLI (`train.py`), evaluator (`evaluate.py`), and tests (`test_env.py`, `test_learn.py`)
+- `learn`: Python `ctypes` wrapper (`dungeon_env.py`), `DungeonNet` (`model.py`), PPO (`ppo.py`), training CLI (`train.py`), evaluator (`evaluate.py`), tests (`test_env.py`, `test_learn.py`), and search-based training (`dest_search.py`, `train_search.py`, `test_search_train.py`)
 - `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`, `env_tests`)

@@ -110,6 +110,8 @@ def _bind_search_api(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_float),
         ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_float),
     ]
     lib.dungeon_search_advance.restype = ctypes.c_int
 
@@ -203,6 +205,8 @@ class DestSearch:
             self.dec_cell = np.zeros((num_games, DEST_SLOTS, 2), dtype=np.int32)
             self.dec_policy = np.zeros((num_games, DEST_SLOTS), dtype=np.float32)
             self.dec_action = np.zeros((num_games,), dtype=np.int32)
+            self.dec_gold = np.zeros((num_games,), dtype=np.int32)
+            self.dec_scale = np.zeros((num_games,), dtype=np.float32)
         else:
             self._dec_count = None
             self.dec_game_ids = None
@@ -215,6 +219,8 @@ class DestSearch:
             self.dec_cell = None
             self.dec_policy = None
             self.dec_action = None
+            self.dec_gold = None
+            self.dec_scale = None
 
         self._prev_logits = np.zeros((num_games, DEST_SLOTS), dtype=np.float32)
         self._prev_values = np.zeros((num_games,), dtype=np.float32)
@@ -318,6 +324,8 @@ class DestSearch:
                 self.dec_cell.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
                 self.dec_policy.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
                 self.dec_action.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                self.dec_gold.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                self.dec_scale.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             )
         else:
             dec_args = (
@@ -332,6 +340,8 @@ class DestSearch:
                 ctypes.POINTER(ctypes.c_int32)(),
                 ctypes.POINTER(ctypes.c_float)(),
                 ctypes.POINTER(ctypes.c_int32)(),
+                ctypes.POINTER(ctypes.c_int32)(),
+                ctypes.POINTER(ctypes.c_float)(),
             )
 
         rc = _LIB.dungeon_search_advance(

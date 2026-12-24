@@ -137,7 +137,8 @@ DUNGEON_API int dungeon_search_advance(
     int32_t* dec_count_out, int32_t* dec_game_ids_out,
     float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
     uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
-    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out);
+    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out,
+    int32_t* dec_gold_out, float* dec_scale_out);
 
 DUNGEON_API int64_t dungeon_search_total_net_evals(DungeonDestSearch* search);
 DUNGEON_API int64_t dungeon_search_total_decisions(DungeonDestSearch* search);
