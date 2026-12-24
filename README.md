@@ -275,6 +275,29 @@ C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_dest.py runs/dest_run/b
 C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_dest.py --policy greedy --levels 1000
 ```
 
+##### Results of the destination-choice network
+
+Trained for 8 million decisions, starting from the third-round network, with
+`train_dest.py --base <third-round checkpoint> --vary-conditions --total-steps 8000000 --lr 4e-4 --lr-end 2e-5`.
+Same 1000 levels per stage as above. Every level ends in an escape.
+
+| Stage | Destination choice | Third round | Greedy player | Difference to greedy (standard error) | Destination choice / greedy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tiny (7x7) | 15.2 | 15.1 | 15.1 | +0.1 (0.0) | 100% |
+| small (12x12) | 50.1 | 49.1 | 48.8 | +1.3 (0.1) | 103% |
+| medium (20x16) | 105.9 | 102.2 | 99.2 | +6.7 (0.4) | 107% |
+| large (40x28) | 298.6 | 279.5 | 256.8 | +41.9 (1.2) | 116% |
+| full (80x55) | 685.0 | 639.8 | 548.7 | +136.3 (2.5) | 125% |
+| tight (half the time) | 359.3 | 346.4 | 293.0 | +66.3 (1.6) | 123% |
+| loose (1.6 times the time) | 996.7 | 869.1 | 811.0 | +185.7 (3.6) | 123% |
+| deadly (more monsters and hazards) | 647.9 | 532.1 | 517.2 | +130.7 (2.7) | 125% |
+| huge (120x80) | 1052.3 | 966.7 | 833.5 | +218.8 (3.8) | 126% |
+
+On tiny levels it reaches 99.8% of the best possible score. It beats the third-round network on
+every stage, but tiny is close to a tie. The largest gains are on loose and deadly, which are
+outside the training range. The comparison is not at equal training: this network had 8 million
+decisions on top of the third-round network's training.
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
