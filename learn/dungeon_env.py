@@ -89,6 +89,9 @@ def _load_lib() -> ctypes.CDLL:
     ]
     lib.dungeon_env_set_stage_weights.restype = ctypes.c_int
 
+    lib.dungeon_env_set_vary_conditions.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.dungeon_env_set_vary_conditions.restype = ctypes.c_int
+
     lib.dungeon_env_reset.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_float),
@@ -317,6 +320,11 @@ class DungeonEnv:
             int(w_arr.size),
         )
         if rc != 0:
+            raise RuntimeError(_last_error())
+
+    def set_vary_conditions(self, vary: bool) -> None:
+        """Give each future training episode its own time limit and danger."""
+        if _LIB.dungeon_env_set_vary_conditions(self._handle, int(vary)) != 0:
             raise RuntimeError(_last_error())
 
     def reset(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

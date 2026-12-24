@@ -181,6 +181,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Optional fixed weights for (tiny small medium large full), overriding curriculum",
     )
     p.add_argument(
+        "--vary-conditions",
+        action="store_true",
+        help="Give each training dungeon its own time limit and danger",
+    )
+    p.add_argument(
         "--eval-stages",
         nargs="+",
         default=list(BASE_STAGE_NAMES),
@@ -444,6 +449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=env_seed,
             stage_weights=init_weights,
         ) as env:
+            env.set_vary_conditions(args.vary_conditions)
             if args.eval_at_start and not args.resume:
                 mean_ratio, _ = run_quick_eval(
                     model=model,

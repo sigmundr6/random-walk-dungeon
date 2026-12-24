@@ -60,6 +60,9 @@ public:
     // Updates stage sampling weights for future episodes in training mode.
     void setStageWeights(const float* weights, int count);
 
+    // Gives every future training episode its own time limit and danger (see variedConfig).
+    void setVaryConditions(bool vary);
+
     void reset(float* nearOut, float* farOut, float* numbersOut, std::uint8_t* legalMaskOut);
     void step(const std::int32_t* actions, const StepBuffers& out);
 
@@ -101,6 +104,7 @@ private:
     int numThreads_ = 1;
     bool evalMode_ = false;
     bool hasReset_ = false;
+    bool varyConditions_ = false;
 
     std::vector<double> stageCdf_;
     std::vector<EvalEpisodeSpec> evalSpecs_;

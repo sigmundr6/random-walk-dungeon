@@ -133,6 +133,13 @@ void BatchEnv::setStageWeights(const float* weights, int count) {
     stageCdf_ = buildCdf(weights, count);
 }
 
+void BatchEnv::setVaryConditions(bool vary) {
+    if (evalMode_) {
+        throw std::invalid_argument("Cannot vary conditions in evaluation mode");
+    }
+    varyConditions_ = vary;
+}
+
 std::uint64_t BatchEnv::nextSeed(EnvSlot& slot) {
     constexpr std::uint64_t kSpan =
         std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
@@ -150,7 +157,9 @@ std::int32_t BatchEnv::sampleStage(EnvSlot& slot, const std::vector<double>& cdf
 void BatchEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t levelSeed) {
     slot.stage = stage;
     slot.levelSeed = levelSeed;
-    slot.level = generateLevel(levelSeed, stageConfig(stage));
+    const LevelConfig& config = stageConfig(stage);
+    slot.level =
+        generateLevel(levelSeed, varyConditions_ ? variedConfig(config, levelSeed) : config);
     slot.state = slot.level.initialState();
     slot.cache.build(slot.level);
     slot.obsBuilder.prepare(slot.cache);

@@ -2,9 +2,11 @@
 
 #include "agent/TinyLevels.h"
 #include "sim/LevelGenerator.h"
+#include "world/Random.h"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string_view>
 
@@ -89,6 +91,19 @@ inline const StageInfo& stageInfo(int stageIndex) {
 inline const char* stageName(int stageIndex) { return stageInfo(stageIndex).name; }
 
 inline const LevelConfig& stageConfig(int stageIndex) { return stageInfo(stageIndex).config; }
+
+// The same stage with its own time limit and danger, fixed by the level seed. The ranges stay
+// inside the loose and deadly stages, so those two still test conditions never trained on.
+inline LevelConfig variedConfig(LevelConfig config, std::uint64_t levelSeed) {
+    Random random(levelSeed ^ 0xD1B54A32D192ED03ULL);
+    const auto uniform = [&random](double low, double high) {
+        return low + (high - low) * static_cast<double>(random.below(1'000'001)) / 1e6;
+    };
+    config.timeSlack = uniform(2.0, 7.0);
+    config.monsterChance = uniform(0.0, 0.10);
+    config.hazardChance = uniform(0.03, 0.13);
+    return config;
+}
 
 inline int findStageIndex(std::string_view name) {
     const auto& stages = allStages();

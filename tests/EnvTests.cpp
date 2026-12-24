@@ -446,9 +446,43 @@ void testTrainingLevelsDoNotRepeat() {
     }
 }
 
+void testVariedConditions() {
+    for (int stage = 0; stage < static_cast<int>(kBaseStageCount); ++stage) {
+        const LevelConfig base = stageConfig(stage);
+        double slackLow = 1e9, slackHigh = 0.0, monstersHigh = 0.0, hazardsHigh = 0.0;
+        for (std::uint64_t seed = 0; seed < 2000; ++seed) {
+            const LevelConfig c = variedConfig(base, seed);
+            check(c.timeSlack == variedConfig(base, seed).timeSlack, "varied config is repeatable");
+            check(c.layout.width == base.layout.width && c.goldChance == base.goldChance,
+                  "only time and danger vary");
+            slackLow = std::min(slackLow, c.timeSlack);
+            slackHigh = std::max(slackHigh, c.timeSlack);
+            monstersHigh = std::max(monstersHigh, c.monsterChance);
+            hazardsHigh = std::max(hazardsHigh, c.hazardChance);
+        }
+        check(slackLow < 2.1 && slackHigh > 6.9, "time limits cover the whole range");
+        check(slackHigh < makeStageConfig(Stage::Loose).timeSlack, "loose stays untrained");
+        check(monstersHigh < makeStageConfig(Stage::Deadly).monsterChance &&
+                  hazardsHigh < makeStageConfig(Stage::Deadly).hazardChance,
+              "deadly stays untrained");
+    }
+
+    // The setting must reach the levels that training actually plays.
+    const std::vector<float> weights{0.0f, 1.0f};
+    std::vector<float> near(64 * kNearElements), far(64 * kFarElements);
+    std::vector<float> plain(64 * kNumberFeatures), varied(64 * kNumberFeatures);
+    std::vector<std::uint8_t> mask(64 * kNumActions);
+    BatchEnv a(64, 0, 7, weights), b(64, 0, 7, weights);
+    b.setVaryConditions(true);
+    a.reset(near.data(), far.data(), plain.data(), mask.data());
+    b.reset(near.data(), far.data(), varied.data(), mask.data());
+    check(plain != varied, "training episodes use the varied conditions");
+}
+
 }  // namespace
 
 int main() {
+    testVariedConditions();
     testTrainingLevelsDoNotRepeat();
     testObservationHandBuilt();
     testSafeSearchFromDefeatedMonster();

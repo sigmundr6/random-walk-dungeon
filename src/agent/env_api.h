@@ -42,6 +42,8 @@ DUNGEON_API void dungeon_env_destroy(DungeonBatchEnv* env);
 DUNGEON_API int dungeon_env_set_stage_weights(DungeonBatchEnv* env, const float* weights,
                                               int count);
 
+DUNGEON_API int dungeon_env_set_vary_conditions(DungeonBatchEnv* env, int vary);
+
 DUNGEON_API int dungeon_env_reset(DungeonBatchEnv* env, float* near_out, float* far_out,
                                   float* numbers_out, uint8_t* legal_mask_out);
 
