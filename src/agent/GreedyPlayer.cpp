@@ -1,10 +1,12 @@
 #include "agent/GreedyPlayer.h"
 
+#include "agent/SafeMoves.h"
 #include "sim/SafeRoute.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <utility>
@@ -86,9 +88,16 @@ struct GoldCandidate {
     double ratio = 0.0;
 };
 
-std::vector<Direction> planRoute(const Level& level, const State& state) {
-    const SafeSearchResult safe = safeSearchFrom(level, state);
-    const std::vector<std::int64_t> minToExit = computeMinTimeToExit(level);
+// The best gold worth going to among tiles reached within maxTime, or nullopt.
+struct GoldPlan {
+    std::vector<Direction> route;
+    double ratio = 0.0;
+};
+
+std::optional<GoldPlan> bestGold(const Level& level, const State& state,
+                                 const std::vector<std::int64_t>& minToExit, int maxTime,
+                                 const LevelCache* levelCache, SafeMoveCache* scratch) {
+    const SafeSearchResult safe = safeSearchFrom(level, state, maxTime);
     const Dungeon& dungeon = level.dungeon();
 
     std::vector<GoldCandidate> candidates;
@@ -133,11 +142,40 @@ std::vector<Direction> planRoute(const Level& level, const State& state) {
         }
         if (!ok || afterGold.status != Status::Exploring) continue;
 
+        if (levelCache && scratch) {
+            if (hasSafeEscape(level, *levelCache, afterGold, *scratch)) return GoldPlan{*toGold, cand.ratio};
+            continue;
+        }
         const auto toExit = fastestSafeRouteFrom(level, afterGold);
         if (!toExit) continue;
         if (verifyEscapes(level, afterGold, *toExit)) {
-            return *toGold;
+            return GoldPlan{*toGold, cand.ratio};
         }
+    }
+    return std::nullopt;
+}
+
+std::vector<Direction> planRouteWithDist(const Level& level, const State& state,
+                                         const std::vector<std::int64_t>& minToExit,
+                                         const LevelCache* levelCache = nullptr,
+                                         SafeMoveCache* scratch = nullptr) {
+    if (levelCache && scratch) {
+        // Gold is ranked by gold per time, so a nearby find that no farther tile can beat ends
+        // the search early: everything beyond maxTime is worth less than maxGold / maxTime.
+        int maxGold = 0;
+        for (const std::int16_t g : levelCache->gold) maxGold = std::max<int>(maxGold, g);
+        for (int maxTime = 16;; maxTime *= 2) {
+            const bool complete = maxTime >= state.timeLeft / 2;
+            auto plan = bestGold(level, state, minToExit, complete ? state.timeLeft : maxTime,
+                                 levelCache, scratch);
+            if (plan && (complete || plan->ratio >= static_cast<double>(maxGold) / maxTime)) {
+                return std::move(plan->route);
+            }
+            if (complete) break;
+        }
+    } else if (auto plan = bestGold(level, state, minToExit, std::numeric_limits<int>::max(),
+                                    nullptr, nullptr)) {
+        return std::move(plan->route);
     }
 
     if (const auto toExit = fastestSafeRouteFrom(level, state)) {
@@ -151,6 +189,10 @@ std::vector<Direction> planRoute(const Level& level, const State& state) {
         throw std::invalid_argument("GreedyPlayer cannot choose a move with no legal moves");
     }
     return {legal[0]};
+}
+
+std::vector<Direction> planRoute(const Level& level, const State& state) {
+    return planRouteWithDist(level, state, computeMinTimeToExit(level));
 }
 
 }  // namespace
@@ -198,6 +240,54 @@ Direction GreedyPlayer::nextMove(const Level& level, const State& state) {
     expectedTime_ = next.timeLeft;
     expectedHealth_ = next.health;
     return move;
+}
+
+Direction GreedyPlayer::playout(const Level& level, State& state, int maxMoves,
+                                const LevelCache* levelCache) {
+    if (state.status != Status::Exploring) {
+        throw std::invalid_argument("GreedyPlayer called on a finished episode");
+    }
+    reset();
+    const std::vector<std::int64_t> minToExit = computeMinTimeToExit(level);
+    SafeMoveCache scratch;
+    Direction firstMove = Direction::Up;
+    bool haveFirst = false;
+
+    for (int step = 0; step < maxMoves && state.status == Status::Exploring; ++step) {
+        const bool planValid = level_ == &level && cursor_ < plan_.size() &&
+                               state.position == expectedPos_ && state.timeLeft == expectedTime_ &&
+                               state.health == expectedHealth_;
+        if (!planValid) {
+            plan_ = planRouteWithDist(level, state, minToExit, levelCache, &scratch);
+            cursor_ = 0;
+            level_ = &level;
+        }
+
+        Direction move = plan_[cursor_++];
+        State next = state;
+        if (!level.step(next, move)) {
+            plan_ = planRouteWithDist(level, state, minToExit, levelCache, &scratch);
+            cursor_ = 0;
+            level_ = &level;
+            move = plan_[cursor_++];
+            next = state;
+            level.step(next, move);
+        }
+
+        if (!haveFirst) {
+            firstMove = move;
+            haveFirst = true;
+        }
+        expectedPos_ = next.position;
+        expectedTime_ = next.timeLeft;
+        expectedHealth_ = next.health;
+        state = std::move(next);
+    }
+
+    if (!haveFirst) {
+        throw std::invalid_argument("GreedyPlayer playout performed no moves");
+    }
+    return firstMove;
 }
 
 Direction greedyMove(const Level& level, const State& state) {

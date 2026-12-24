@@ -38,7 +38,8 @@ struct SearchOutput {
 // Hence replaying the returned route with Level::step is always at least as
 // healthy as the search assumed.
 SearchOutput search(const Level& level, Position start, int startHealth,
-                    const std::vector<bool>* visitedMask, bool stopAtExit) {
+                    const std::vector<bool>* visitedMask, bool stopAtExit,
+                    int maxTime = std::numeric_limits<int>::max()) {
     const Dungeon& dungeon = level.dungeon();
     const std::size_t tileCount = static_cast<std::size_t>(dungeon.width()) * dungeon.height();
     SearchOutput output;
@@ -88,7 +89,7 @@ SearchOutput search(const Level& level, Position start, int startHealth,
             if (cost == kImpassable) continue;
 
             const std::int64_t nextTime = static_cast<std::int64_t>(cur.time) + cost;
-            if (nextTime > std::numeric_limits<int>::max()) continue;
+            if (nextTime > maxTime) continue;
 
             const Position nextTile = neighbor(cur.tile, d);
             const std::size_t nextIdx = level.index(nextTile);
@@ -146,7 +147,7 @@ std::optional<std::vector<Direction>> fastestSafeRoute(const Level& level) {
     return search(level, level.start(), level.maxHealth(), nullptr, true).routeToExit;
 }
 
-SafeSearchResult safeSearchFrom(const Level& level, const State& state) {
+SafeSearchResult safeSearchFrom(const Level& level, const State& state, int maxTime) {
     if (state.status != Status::Exploring) {
         SafeSearchResult empty;
         const std::size_t count =
@@ -155,7 +156,7 @@ SafeSearchResult safeSearchFrom(const Level& level, const State& state) {
         empty.arrivalLabel.assign(count, kNoParent);
         return empty;
     }
-    return search(level, state.position, state.health, &state.visited, false).safe;
+    return search(level, state.position, state.health, &state.visited, false, maxTime).safe;
 }
 
 std::optional<std::vector<Direction>> fastestSafeRouteFrom(const Level& level, const State& state) {

@@ -44,6 +44,11 @@ DUNGEON_API int dungeon_env_set_stage_weights(DungeonBatchEnv* env, const float*
 
 DUNGEON_API int dungeon_env_set_vary_conditions(DungeonBatchEnv* env, int vary);
 
+DUNGEON_API int dungeon_env_set_safe_mask(DungeonBatchEnv* env, int enabled);
+
+DUNGEON_API int dungeon_env_teacher(DungeonBatchEnv* env, const uint8_t* select,
+                                    int32_t* action_out, float* return_out);
+
 DUNGEON_API int dungeon_env_reset(DungeonBatchEnv* env, float* near_out, float* far_out,
                                   float* numbers_out, uint8_t* legal_mask_out);
 

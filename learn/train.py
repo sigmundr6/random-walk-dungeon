@@ -32,6 +32,7 @@ from ppo import (
     load_checkpoint,
     set_global_seeds,
     set_rng_state,
+    teacher_schedule,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -63,11 +64,15 @@ def build_log_fieldnames() -> list[str]:
         "t_inf",
         "t_copy",
         "t_upd",
+        "t_teacher",
         "episodes",
         "epochs_run",
         "early_stop",
         "lr",
         "ent_coef",
+        "teacher_coef",
+        "teacher_ce",
+        "teacher_used",
         "policy_loss",
         "value_loss",
         "entropy",
@@ -103,8 +108,9 @@ def make_checkpoint_payload(
     args_dict: dict[str, Any],
     tracker: EpisodeTracker,
     next_eval_step: int,
+    teacher_rng_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "step": int(step),
@@ -123,6 +129,9 @@ def make_checkpoint_payload(
         },
         "git_commit": _git_commit(),
     }
+    if teacher_rng_state is not None:
+        payload["teacher_rng"] = teacher_rng_state
+    return payload
 
 
 def restore_tracker(tracker: EpisodeTracker, data: dict[str, Any] | None) -> None:
@@ -186,6 +195,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Give each training dungeon its own time limit and danger",
     )
     p.add_argument(
+        "--safe-mask",
+        action="store_true",
+        help="Only offer moves with a verified safe route to the exit in time",
+    )
+    p.add_argument(
+        "--teacher-frac",
+        type=float,
+        default=0.0,
+        help="Fraction of environments labelled by the greedy teacher per step (0 = off)",
+    )
+    p.add_argument(
+        "--teacher-coef",
+        type=float,
+        default=0.0,
+        help="Initial weight on the greedy teacher cross-entropy loss (0 = off)",
+    )
+    p.add_argument(
+        "--teacher-until",
+        type=float,
+        default=0.6,
+        help="Fraction of total steps at which teacher weight fades linearly to 0",
+    )
+    p.add_argument(
         "--eval-stages",
         nargs="+",
         default=list(BASE_STAGE_NAMES),
@@ -211,8 +243,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def _open_csv_append(path: Path, fieldnames: list[str]) -> tuple[Any, csv.DictWriter]:
-    exists = path.is_file() and path.stat().st_size > 0
-    f = path.open("a", newline="", encoding="utf-8")
+    dest = path
+    suffix_idx = 2
+    while dest.is_file() and dest.stat().st_size > 0:
+        with dest.open("r", newline="", encoding="utf-8") as rf:
+            header = next(csv.reader(rf), None)
+        if header == fieldnames:
+            break
+        dest = path.with_name(f"{path.stem}_v{suffix_idx}{path.suffix}")
+        suffix_idx += 1
+    if dest != path:
+        print(f"CSV header changed for {path.name}; writing to {dest.name}", flush=True)
+    exists = dest.is_file() and dest.stat().st_size > 0
+    f = dest.open("a", newline="", encoding="utf-8")
     writer = csv.DictWriter(f, fieldnames=fieldnames)
     if not exists:
         writer.writeheader()
@@ -233,6 +276,7 @@ def run_quick_eval(
     wall_sec: float,
     eval_writer: csv.DictWriter,
     eval_file: Any,
+    safe_mask: bool = False,
 ) -> tuple[float, list[dict[str, Any]]]:
     levels_map = {s: QUICK_EVAL_COUNTS.get(s, 64) for s in stages}
     results = evaluate_stages(
@@ -246,6 +290,7 @@ def run_quick_eval(
         device=device,
         use_bf16=use_bf16,
         channels_last=channels_last,
+        safe_mask=safe_mask,
     )
     ratios = [r["ratio_sum"] for r in results if not math.isnan(r["ratio_sum"])]
     mean_ratio = float(np.mean(ratios)) if ratios else float("nan")
@@ -344,6 +389,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         adam_eps=args.adam_eps,
         use_bf16=not args.no_bf16,
         channels_last=args.channels_last,
+        teacher_frac=args.teacher_frac,
+        teacher_coef_start=args.teacher_coef,
+        teacher_coef_end=0.0,
     )
 
     trainer = PPOTrainer(model=model, cfg=ppo_cfg, device=device)
@@ -363,6 +411,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         restore_tracker(tracker, ckpt.get("tracker"))
         if "rng" in ckpt:
             set_rng_state(ckpt["rng"])
+        if "teacher_rng" in ckpt:
+            trainer.set_teacher_rng_state(ckpt["teacher_rng"])
 
     args_dict = vars(args).copy()
     meta = {
@@ -421,6 +471,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args_dict=args_dict,
             tracker=tracker,
             next_eval_step=next_eval_step,
+            teacher_rng_state=trainer.get_teacher_rng_state(),
         )
         atomic_torch_save(payload, last_ckpt_path)
         last_save_time = time.perf_counter()
@@ -438,6 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args_dict=args_dict,
                 tracker=tracker,
                 next_eval_step=next_eval_step,
+                teacher_rng_state=trainer.get_teacher_rng_state(),
             )
             atomic_torch_save(payload, best_ckpt_path)
             print(f"  -> new best.pt (mean_ratio={best_score:.4f})", flush=True)
@@ -450,6 +502,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             stage_weights=init_weights,
         ) as env:
             env.set_vary_conditions(args.vary_conditions)
+            env.set_safe_mask(args.safe_mask)
             if args.eval_at_start and not args.resume:
                 mean_ratio, _ = run_quick_eval(
                     model=model,
@@ -464,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     wall_sec=time.perf_counter() - start_time,
                     eval_writer=eval_writer,
                     eval_file=eval_file,
+                    safe_mask=args.safe_mask,
                 )
                 _maybe_update_best(mean_ratio)
 
@@ -474,13 +528,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 lr = linear_schedule(args.lr, args.lr_end, frac)
                 ent_coef = linear_schedule(args.ent_coef, args.ent_end, frac)
+                teacher_coef = teacher_schedule(args.teacher_coef, args.teacher_until, frac)
 
                 iter_t0 = time.perf_counter()
                 roll_stats = trainer.collect_rollout(
-                    env=env, obs_initialized=obs_initialized, tracker=tracker
+                    env=env,
+                    obs_initialized=obs_initialized,
+                    tracker=tracker,
+                    teacher_coef=teacher_coef,
                 )
                 obs_initialized = True
-                upd_stats = trainer.update(lr=lr, ent_coef=ent_coef)
+                upd_stats = trainer.update(lr=lr, ent_coef=ent_coef, teacher_coef=teacher_coef)
                 iter_dt = time.perf_counter() - iter_t0
 
                 # Sanity check for NaNs.
@@ -504,11 +562,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "t_inf": f"{roll_stats['t_inf']:.3f}",
                     "t_copy": f"{roll_stats['t_copy']:.3f}",
                     "t_upd": f"{upd_stats['t_upd']:.3f}",
+                    "t_teacher": f"{roll_stats['t_teacher']:.3f}",
                     "episodes": int(roll_stats["episodes_finished"]),
                     "epochs_run": int(upd_stats["epochs_run"]),
                     "early_stop": int(upd_stats["early_stop"]),
                     "lr": f"{lr:.6g}",
                     "ent_coef": f"{ent_coef:.6g}",
+                    "teacher_coef": f"{teacher_coef:.6g}",
+                    "teacher_ce": f"{upd_stats['teacher_ce']:.5f}",
+                    "teacher_used": f"{roll_stats['teacher_used']:.4f}",
                     "policy_loss": f"{upd_stats['policy_loss']:.5f}",
                     "value_loss": f"{upd_stats['value_loss']:.5f}",
                     "entropy": f"{upd_stats['entropy']:.5f}",
@@ -534,13 +596,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                         active_parts.append(f"{s}:{sc:.1f}({es*100:.0f}%,{shares[i]*100:.0f}%)")
                 active_str = " ".join(active_parts)
                 stop_mark = "*" if upd_stats["early_stop"] > 0 else ""
+                teacher_str = (
+                    f" | tc {teacher_coef:.3f} tce {upd_stats['teacher_ce']:.3f} "
+                    f"tu {roll_stats['teacher_used']:.2f} tt {roll_stats['t_teacher']:.2f}"
+                    if args.teacher_coef > 0.0
+                    else ""
+                )
                 print(
                     f"it {iteration:4d} | {total_step:9,d} | {sps:6,.0f} sps "
                     f"(env {roll_stats['t_env']:.2f} inf {roll_stats['t_inf']:.2f} "
                     f"cp {roll_stats['t_copy']:.2f} upd {upd_stats['t_upd']:.2f}) | "
                     f"ent {upd_stats['entropy']:.3f} kl {upd_stats['approx_kl']:.4f}{stop_mark} "
                     f"clip {upd_stats['clip_frac']:.3f} vf {upd_stats['value_loss']:.3f} "
-                    f"ev {upd_stats['explained_var']:.3f} lr {lr:.2e} | {active_str}",
+                    f"ev {upd_stats['explained_var']:.3f} lr {lr:.2e}{teacher_str} | {active_str}",
                     flush=True,
                 )
 
@@ -561,6 +629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         wall_sec=time.perf_counter() - start_time,
                         eval_writer=eval_writer,
                         eval_file=eval_file,
+                        safe_mask=args.safe_mask,
                     )
                     _maybe_update_best(mean_ratio)
                     _save_last()

@@ -231,6 +231,37 @@ DUNGEON_API int dungeon_env_set_vary_conditions(DungeonBatchEnv* env, int vary) 
     }
 }
 
+DUNGEON_API int dungeon_env_set_safe_mask(DungeonBatchEnv* env, int enabled) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.setSafeMask(enabled != 0);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_env_teacher(DungeonBatchEnv* env, const uint8_t* select,
+                                    int32_t* action_out, float* return_out) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.teacher(select, action_out, return_out);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
 DUNGEON_API int dungeon_env_reset(DungeonBatchEnv* env, float* near_out, float* far_out,
                                   float* numbers_out, uint8_t* legal_mask_out) {
     clearError();

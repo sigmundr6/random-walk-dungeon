@@ -35,8 +35,9 @@ std::optional<std::vector<Direction>> fastestSafeRoute(const Level& level);
 
 // Conservative safe search from an arbitrary Exploring state. A monster already
 // defeated (visited) deals no damage; environment still repeats and potions are
-// ignored. Ignores the time limit.
-SafeSearchResult safeSearchFrom(const Level& level, const State& state);
+// ignored. Ignores the time limit. Tiles reached only after maxTime are left out.
+SafeSearchResult safeSearchFrom(const Level& level, const State& state,
+                                int maxTime = std::numeric_limits<int>::max());
 
 // Moves of a fastest safe route from an arbitrary Exploring state to the exit, or nullopt.
 std::optional<std::vector<Direction>> fastestSafeRouteFrom(const Level& level, const State& state);

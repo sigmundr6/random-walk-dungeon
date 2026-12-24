@@ -62,6 +62,7 @@ def evaluate_stage(
     channels_last: bool = False,
     max_steps: int = 10_000,
     torch_generator: torch.Generator | None = None,
+    safe_mask: bool = False,
 ) -> dict[str, Any]:
     """Evaluate ``model`` on ``levels`` consecutive seeds of ``stage`` starting at ``seed_start``."""
     dev = torch.device(device)
@@ -89,6 +90,8 @@ def evaluate_stage(
         b_seeds = seeds_all[offset:end]
 
         with dungeon_env.DungeonEnv.eval(b_stages, b_seeds, num_threads=num_threads) as env:
+            if safe_mask:
+                env.set_safe_mask(True)
             near, far, numbers, mask = env.reset()
             ever_done = np.zeros(n, dtype=bool)
             for _ in range(max_steps):
@@ -187,6 +190,7 @@ def evaluate_stage(
         "diff_se": diff_se,
         "mean_moves": float(moves.mean()),
         "eval_sec": eval_sec,
+        "safe_mask": bool(safe_mask),
     }
 
 
@@ -202,6 +206,7 @@ def evaluate_stages(
     use_bf16: bool = True,
     channels_last: bool = False,
     seed: int = 0,
+    safe_mask: bool = False,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     gen = None
@@ -223,6 +228,7 @@ def evaluate_stages(
                 use_bf16=use_bf16,
                 channels_last=channels_last,
                 torch_generator=gen,
+                safe_mask=safe_mask,
             )
         )
     return results
@@ -291,6 +297,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-bf16", action="store_true", help="Disable bf16 autocast")
     p.add_argument("--channels-last", action="store_true", help="Use channels_last memory format")
     p.add_argument("--seed", type=int, default=0, help="Sampling seed when --sample is set")
+    p.add_argument("--safe-mask", action="store_true", help="Restrict moves to verified safe routes")
     p.add_argument("--csv", type=str, default=None, help="Optional CSV output path")
     return p.parse_args(argv)
 
@@ -308,7 +315,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     step = ckpt.get("step", "?")
     mode = "sample" if args.sample else "greedy(argmax)"
     print(
-        f"Evaluating {args.checkpoint} (step={step}, mode={mode}, "
+        f"Evaluating {args.checkpoint} (step={step}, mode={mode}, safe_mask={args.safe_mask}, "
         f"seeds=[{args.seed_start}, {args.seed_start + args.levels - 1}])"
     )
     results = evaluate_stages(
@@ -323,6 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         use_bf16=not args.no_bf16,
         channels_last=args.channels_last,
         seed=args.seed,
+        safe_mask=args.safe_mask,
     )
     print_table(results)
     if args.csv:

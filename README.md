@@ -169,6 +169,9 @@ C:/Users/Hector/ml-env/Scripts/python.exe learn/test_learn.py
 # Train with the default curriculum (tiny -> full)
 C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --total-steps 50000000
 
+# Train with safe-move masking and a fading greedy teacher
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name teacher --safe-mask --teacher-frac 0.03 --teacher-coef 0.5 --teacher-until 0.6 --total-steps 50000000
+
 # Resume an interrupted or finished run
 C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name main --resume --total-steps 100000000
 
@@ -177,6 +180,7 @@ C:/Users/Hector/ml-env/Scripts/python.exe learn/train.py --name tiny_check --sta
 
 # Evaluate a checkpoint (seeds 0..999 are held out for final tests)
 C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate.py runs/main/best.pt --levels 1000
+C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate.py runs/main/best.pt --stages full deadly --levels 1000 --safe-mask
 C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate.py runs/main/best.pt --stages tiny small medium large full --levels 1000 --csv runs/main/eval_final.csv
 ```
 

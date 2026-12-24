@@ -1,5 +1,6 @@
 #include "agent/BatchEnv.h"
 
+#include "agent/GreedyPlayer.h"
 #include "agent/Reward.h"
 #include "sim/LevelGenerator.h"
 
@@ -140,6 +141,46 @@ void BatchEnv::setVaryConditions(bool vary) {
     varyConditions_ = vary;
 }
 
+void BatchEnv::setSafeMask(bool enabled) {
+    if (hasReset_) {
+        throw std::invalid_argument("Cannot change safe mask after reset()");
+    }
+    safeMask_ = enabled;
+}
+
+void BatchEnv::teacher(const std::uint8_t* select, std::int32_t* actionOut,
+                       float* returnOut) const {
+    if (evalMode_) {
+        throw std::invalid_argument("teacher() is only available in training mode");
+    }
+    if (!hasReset_) {
+        throw std::invalid_argument("Must call reset() before teacher()");
+    }
+    if (!select || !actionOut || !returnOut) {
+        throw std::invalid_argument("teacher() buffers must not be null");
+    }
+
+    parallelFor([&](int i) {
+        if (select[i] == 0) {
+            actionOut[i] = -1;
+            returnOut[i] = 0.0f;
+            return;
+        }
+        const EnvSlot& slot = envs_[static_cast<std::size_t>(i)];
+        if (slot.state.status != Status::Exploring) {
+            actionOut[i] = -1;
+            returnOut[i] = 0.0f;
+            return;
+        }
+        State sim = slot.state;
+        const int maxMoves = std::max(1, sim.timeLeft) + 1;
+        GreedyPlayer player;
+        const Direction firstMove = player.playout(slot.level, sim, maxMoves, &slot.cache);
+        actionOut[i] = static_cast<std::int32_t>(firstMove);
+        returnOut[i] = static_cast<float>(reward(slot.state, sim));
+    });
+}
+
 std::uint64_t BatchEnv::nextSeed(EnvSlot& slot) {
     constexpr std::uint64_t kSpan =
         std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
@@ -162,18 +203,26 @@ void BatchEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t lev
         generateLevel(levelSeed, varyConditions_ ? variedConfig(config, levelSeed) : config);
     slot.state = slot.level.initialState();
     slot.cache.build(slot.level);
+    slot.safeCache.resetEpisode();
     slot.obsBuilder.prepare(slot.cache);
     slot.moves = 0;
     slot.initialized = true;
     slot.evalFinished = false;
 }
 
-void BatchEnv::writeLegalMask(const EnvSlot& slot, std::uint8_t* maskOut) const {
+void BatchEnv::writeLegalMask(EnvSlot& slot, std::uint8_t* maskOut) const {
     if (evalMode_ && slot.evalFinished) {
         maskOut[0] = 1;
         maskOut[1] = 0;
         maskOut[2] = 0;
         maskOut[3] = 0;
+        return;
+    }
+    if (safeMask_) {
+        const auto safe = safeMoves(slot.level, slot.state, &slot.cache, &slot.safeCache);
+        for (int d = 0; d < 4; ++d) {
+            maskOut[d] = safe[d] ? 1 : 0;
+        }
         return;
     }
     const std::size_t idx =
@@ -221,7 +270,7 @@ void BatchEnv::workerLoop() {
     }
 }
 
-void BatchEnv::parallelFor(const std::function<void(int)>& fn) {
+void BatchEnv::parallelFor(const std::function<void(int)>& fn) const {
     if (numThreads_ <= 1 || workers_.empty()) {
         for (int i = 0; i < numEnvs_; ++i) fn(i);
         return;
@@ -325,6 +374,9 @@ void BatchEnv::step(const std::int32_t* actions, const StepBuffers& out) {
         const State before = slot.state;
         const Direction dir = static_cast<Direction>(actions[i]);
         slot.level.step(slot.state, dir);
+        if (safeMask_) {
+            slot.safeCache.onStep(slot.level, dir, slot.state);
+        }
         ++slot.moves;
 
         const int r = reward(before, slot.state);

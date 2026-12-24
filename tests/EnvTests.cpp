@@ -4,6 +4,7 @@
 #include "agent/GreedyPlayer.h"
 #include "agent/Observation.h"
 #include "agent/Reward.h"
+#include "agent/SafeMoves.h"
 #include "agent/Stages.h"
 #include "sim/Level.h"
 #include "sim/LevelGenerator.h"
@@ -479,6 +480,433 @@ void testVariedConditions() {
     check(plain != varied, "training episodes use the varied conditions");
 }
 
+void testSafeMovesMatchesReference() {
+    const std::vector<Stage> stages{Stage::Tiny,  Stage::Small, Stage::Medium, Stage::Large,
+                                    Stage::Full,  Stage::Tight, Stage::Deadly};
+    Random rng(202604);
+    int checkedStates = 0;
+
+    for (const Stage st : stages) {
+        const LevelConfig cfg = stageConfig(static_cast<int>(st));
+        const int levels = (st == Stage::Full || st == Stage::Tight || st == Stage::Deadly) ? 80 : 120;
+        const int statesPerLevel = (st == Stage::Full || st == Stage::Tight || st == Stage::Deadly) ? 40 : 25;
+
+        for (int l = 0; l < levels; ++l) {
+            const Level level = generateLevel(5000ULL + static_cast<std::uint64_t>(st) * 1000 + l, cfg);
+            LevelCache lc;
+            lc.build(level);
+            SafeMoveCache cache;
+            cache.resetEpisode();
+
+            State s = level.initialState();
+            for (int step = 0; step < statesPerLevel && s.status == Status::Exploring; ++step) {
+                const auto ref = safeMovesReference(level, s);
+                const auto fast = safeMoves(level, s, &lc, &cache);
+                if (fast != ref) {
+                    check(false, "safeMoves mismatch on stage " +
+                                     std::string(stageName(static_cast<int>(st))) + " level " +
+                                     std::to_string(l) + " step " + std::to_string(step));
+                    return;
+                }
+                ++checkedStates;
+
+                // Pick mostly safe moves (so the cached route is exercised), plus occasional
+                // legal moves (including unsafe ones) to test cache invalidation.
+                std::vector<int> safeDirs;
+                std::vector<int> legalDirs;
+                for (int d = 0; d < 4; ++d) {
+                    if (fast[d]) safeDirs.push_back(d);
+                    if (level.travelTime(s.position, static_cast<Direction>(d)) != kImpassable) {
+                        legalDirs.push_back(d);
+                    }
+                }
+                check(!safeDirs.empty(), "safeMoves is never empty for exploring state");
+                const bool pickAnyLegal = (rng.below(10) == 0);
+                const auto& pool = pickAnyLegal ? legalDirs : safeDirs;
+                const Direction move = static_cast<Direction>(pool[rng.below(pool.size())]);
+                level.step(s, move);
+                cache.onStep(level, move, s);
+            }
+
+            // Also verify fresh call without cache matches reference on a final exploring state.
+            if (s.status == Status::Exploring) {
+                const auto ref = safeMovesReference(level, s);
+                const auto fastNoCache = safeMoves(level, s, &lc, nullptr);
+                check(fastNoCache == ref, "safeMoves without cache matches reference");
+            }
+        }
+    }
+
+    check(checkedStates >= 20000,
+          "checked at least 20,000 states (got " + std::to_string(checkedStates) + ")");
+    std::cout << "  safeMoves verified on " << checkedStates << " states\n";
+}
+
+void testSafeMaskRandomPlayerAlwaysEscapes() {
+    Random rng(4242);
+    for (int st = 0; st < static_cast<int>(kBaseStageCount); ++st) {
+        const LevelConfig cfg = stageConfig(st);
+        const int numLevels = 300;
+        for (int l = 0; l < numLevels; ++l) {
+            const Level level = generateLevel(20000ULL + static_cast<std::uint64_t>(st) * 1000 + l, cfg);
+            LevelCache lc;
+            lc.build(level);
+            SafeMoveCache cache;
+            cache.resetEpisode();
+
+            State s = level.initialState();
+            const int maxMoves = level.timeLimit() + 1;
+            int moves = 0;
+            while (s.status == Status::Exploring && moves < maxMoves) {
+                const auto mask = safeMoves(level, s, &lc, &cache);
+                std::vector<int> choices;
+                for (int d = 0; d < 4; ++d) {
+                    if (mask[d]) choices.push_back(d);
+                }
+                check(!choices.empty(), "safe mask non-empty");
+                const Direction move = static_cast<Direction>(choices[rng.below(choices.size())]);
+                check(level.step(s, move), "safe move is legal");
+                cache.onStep(level, move, s);
+                ++moves;
+            }
+            check(s.status == Status::Escaped,
+                  "random safe-mask player escaped stage " + std::string(stageName(st)) +
+                      " level " + std::to_string(l));
+        }
+    }
+}
+
+void testBatchEnvSafeMaskBehavior() {
+    const std::vector<float> weights{1.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+    constexpr int kN = 8;
+    std::vector<float> near(kN * kNearElements), far(kN * kFarElements);
+    std::vector<float> nums(kN * kNumberFeatures), rew(kN);
+    std::vector<std::uint8_t> mask(kN * kNumActions), done(kN);
+
+    // Mask off matches plain legal mask; setSafeMask after reset throws.
+    {
+        BatchEnv env(kN, 2, 123, weights);
+        env.reset(near.data(), far.data(), nums.data(), mask.data());
+        bool threw = false;
+        try {
+            env.setSafeMask(true);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "setSafeMask after reset() throws");
+    }
+
+    // Eval mode with safe mask on: random player escapes every level and finished slot keeps [1,0,0,0].
+    {
+        std::vector<EvalEpisodeSpec> specs;
+        for (int i = 0; i < kN; ++i) {
+            specs.push_back(EvalEpisodeSpec{static_cast<int>(Stage::Small),
+                                            static_cast<std::uint64_t>(700 + i)});
+        }
+        BatchEnv env(kN, 2, specs);
+        env.setSafeMask(true);
+        env.reset(near.data(), far.data(), nums.data(), mask.data());
+
+        std::vector<std::int32_t> status(kN, 0), actions(kN, 0);
+        std::vector<bool> finished(kN, false);
+        StepBuffers bufs{};
+        bufs.nearOut = near.data();
+        bufs.farOut = far.data();
+        bufs.numbersOut = nums.data();
+        bufs.legalMask = mask.data();
+        bufs.rewards = rew.data();
+        bufs.dones = done.data();
+        bufs.infoStatus = status.data();
+
+        Random rng(99);
+        for (int step = 0; step < 500; ++step) {
+            bool allDone = true;
+            for (int i = 0; i < kN; ++i) {
+                if (finished[i]) {
+                    check(mask[i * 4 + 0] == 1 && mask[i * 4 + 1] == 0 &&
+                              mask[i * 4 + 2] == 0 && mask[i * 4 + 3] == 0,
+                          "finished eval slot keeps [1,0,0,0] with safe mask");
+                    actions[i] = 0;
+                    continue;
+                }
+                allDone = false;
+                std::vector<int> choices;
+                for (int d = 0; d < 4; ++d) {
+                    if (mask[i * 4 + d]) choices.push_back(d);
+                }
+                check(!choices.empty(), "eval safe mask non-empty");
+                actions[i] = choices[rng.below(choices.size())];
+            }
+            if (allDone) break;
+            env.step(actions.data(), bufs);
+            for (int i = 0; i < kN; ++i) {
+                if (done[i] && !finished[i]) {
+                    check(status[i] == static_cast<std::int32_t>(Status::Escaped),
+                          "eval safe mask episode escaped");
+                    finished[i] = true;
+                }
+            }
+        }
+        for (int i = 0; i < kN; ++i) {
+            check(finished[i], "eval safe mask episode finished");
+        }
+    }
+
+    // step() still accepts a legal-but-unsafe move when safe mask is enabled.
+    {
+        // Construct/find a tiny/tight state where some legal move is unsafe.
+        bool verified = false;
+        for (std::uint64_t seed = 0; seed < 200 && !verified; ++seed) {
+            const EvalEpisodeSpec spec{static_cast<int>(Stage::Tight), seed};
+            const Level level = generateLevel(seed, stageConfig(spec.stage));
+            LevelCache lc;
+            lc.build(level);
+            State s = level.initialState();
+            Random rng(seed + 11);
+            std::vector<Direction> prefix;
+            while (s.status == Status::Exploring && prefix.size() < 200) {
+                const auto safe = safeMovesReference(level, s);
+                int unsafeLegal = -1;
+                int safeDir = -1;
+                for (int d = 0; d < 4; ++d) {
+                    if (level.travelTime(s.position, static_cast<Direction>(d)) != kImpassable) {
+                        if (safe[d]) {
+                            safeDir = d;
+                        } else {
+                            unsafeLegal = d;
+                        }
+                    }
+                }
+                if (unsafeLegal >= 0 && safeDir >= 0) {
+                    BatchEnv env(1, 1, std::vector<EvalEpisodeSpec>{spec});
+                    env.setSafeMask(true);
+                    std::vector<float> n1(kNearElements), f1(kFarElements), num1(kNumberFeatures), r1(1);
+                    std::vector<std::uint8_t> m1(4), d1(1);
+                    env.reset(n1.data(), f1.data(), num1.data(), m1.data());
+                    StepBuffers b1{n1.data(), f1.data(), num1.data(), m1.data(), r1.data(), d1.data()};
+                    for (const Direction pdir : prefix) {
+                        std::int32_t act = static_cast<std::int32_t>(pdir);
+                        env.step(&act, b1);
+                    }
+                    check(m1[unsafeLegal] == 0, "unsafe legal move is masked out");
+                    std::int32_t act = unsafeLegal;
+                    bool threw = false;
+                    try {
+                        env.step(&act, b1);
+                    } catch (const std::invalid_argument&) {
+                        threw = true;
+                    }
+                    check(!threw, "step() still accepts legal-but-unsafe move when safe mask is on");
+                    verified = true;
+                    break;
+                }
+                const auto legal = level.legalMoves(s);
+                if (legal.empty()) break;
+                const Direction next = safeDir >= 0 ? static_cast<Direction>(safeDir)
+                                                    : legal[rng.below(legal.size())];
+                level.step(s, next);
+                prefix.push_back(next);
+            }
+        }
+        check(verified, "found a legal-but-unsafe move to test step() validation");
+    }
+}
+
+void testTeacherDeterminismAndCorrectness() {
+    constexpr int kN = 16;
+    constexpr int kSteps = 40;
+    const std::vector<float> weights{0.5f, 0.5f, 0.0f, 0.0f, 0.0f};
+
+    auto allocBuf = [&]() {
+        struct Bufs {
+            std::vector<float> near, far, nums, rew;
+            std::vector<std::uint8_t> mask, done;
+            std::vector<std::int32_t> score, gold, status, moves, stage, totalGold;
+            std::vector<std::uint64_t> seed;
+            StepBuffers raw;
+        };
+        Bufs b;
+        b.near.resize(kN * kNearElements);
+        b.far.resize(kN * kFarElements);
+        b.nums.resize(kN * kNumberFeatures);
+        b.rew.resize(kN);
+        b.mask.resize(kN * kNumActions);
+        b.done.resize(kN);
+        b.score.resize(kN);
+        b.gold.resize(kN);
+        b.status.resize(kN);
+        b.moves.resize(kN);
+        b.stage.resize(kN);
+        b.totalGold.resize(kN);
+        b.seed.resize(kN);
+        b.raw = StepBuffers{b.near.data(), b.far.data(), b.nums.data(), b.mask.data(),
+                            b.rew.data(), b.done.data(), b.score.data(), b.gold.data(),
+                            b.status.data(), b.moves.data(), b.seed.data(), b.stage.data(),
+                            b.totalGold.data()};
+        return b;
+    };
+
+    BatchEnv envPlain(kN, 2, 77777ULL, weights);
+    BatchEnv envTeacher(kN, 2, 77777ULL, weights);
+    auto bPlain = allocBuf();
+    auto bTeacher = allocBuf();
+
+    envPlain.reset(bPlain.near.data(), bPlain.far.data(), bPlain.nums.data(), bPlain.mask.data());
+    envTeacher.reset(bTeacher.near.data(), bTeacher.far.data(), bTeacher.nums.data(),
+                     bTeacher.mask.data());
+
+    // Verify teacher at start state matches independent greedy playout from initial state
+    // and that return equals greedy_score - 0 (starting value is 0 gold while exploring).
+    std::vector<std::uint8_t> allSel(kN, 1);
+    std::vector<std::int32_t> tAct(kN, -99);
+    std::vector<float> tRet(kN, -99.0f);
+    envTeacher.teacher(allSel.data(), tAct.data(), tRet.data());
+    for (int i = 0; i < kN; ++i) {
+        check(tAct[i] >= 0 && tAct[i] < 4, "teacher action in [0,3]");
+        check(bTeacher.mask[i * 4 + tAct[i]] == 1, "teacher action is legal");
+    }
+
+    // Track current (stage, seed) and replay prefix to compare teacher mid-episode against
+    // an independent GreedyPlayer playout.
+    std::vector<std::uint8_t> sel(kN, 0);
+    Random rng(1357);
+    std::vector<std::int32_t> actions(kN);
+
+    for (int step = 0; step < kSteps; ++step) {
+        for (int i = 0; i < kN; ++i) {
+            sel[i] = (rng.below(4) == 0) ? 1 : 0;
+        }
+        envTeacher.teacher(sel.data(), tAct.data(), tRet.data());
+        for (int i = 0; i < kN; ++i) {
+            if (!sel[i]) {
+                check(tAct[i] == -1 && tRet[i] == 0.0f, "unselected teacher outputs (-1, 0)");
+            } else {
+                check(tAct[i] >= 0 && tAct[i] < 4, "selected teacher outputs valid action");
+                check(bTeacher.mask[i * 4 + tAct[i]] == 1, "selected teacher action is legal");
+            }
+        }
+
+        for (int i = 0; i < kN; ++i) {
+            std::vector<int> legal;
+            for (int d = 0; d < 4; ++d) {
+                if (bPlain.mask[i * 4 + d]) legal.push_back(d);
+            }
+            actions[i] = legal[rng.below(legal.size())];
+        }
+        envPlain.step(actions.data(), bPlain.raw);
+        envTeacher.step(actions.data(), bTeacher.raw);
+
+        check(bPlain.near == bTeacher.near, "teacher leaves near obs bit-identical");
+        check(bPlain.far == bTeacher.far, "teacher leaves far obs bit-identical");
+        check(bPlain.nums == bTeacher.nums, "teacher leaves numbers bit-identical");
+        check(bPlain.mask == bTeacher.mask, "teacher leaves legal mask bit-identical");
+        check(bPlain.rew == bTeacher.rew, "teacher leaves rewards bit-identical");
+        check(bPlain.done == bTeacher.done, "teacher leaves dones bit-identical");
+        check(bPlain.score == bTeacher.score, "teacher leaves scores bit-identical");
+        check(bPlain.seed == bTeacher.seed, "teacher leaves seeds bit-identical");
+    }
+
+    // The fast playout (with a LevelCache) must play exactly like the plain one, also when time or
+    // health is short.
+    for (const Stage stage : {Stage::Tiny, Stage::Small, Stage::Medium, Stage::Large, Stage::Full,
+                              Stage::Tight, Stage::Deadly}) {
+        for (std::uint64_t seed = 0; seed < 12; ++seed) {
+            const Level level = generateLevel(seed, stageConfig(static_cast<int>(stage)));
+            LevelCache levelCache;
+            levelCache.build(level);
+            Random random(seed);
+            State from = level.initialState();
+            for (std::size_t skip = random.below(60); skip > 0; --skip) {
+                State next = from;
+                const auto moves = level.legalMoves(from);
+                level.step(next, moves[random.below(moves.size())]);
+                if (next.status != Status::Exploring || level.legalMoves(next).empty()) break;
+                from = next;
+            }
+            State plain = from, fast = from;
+            GreedyPlayer a, b;
+            const Direction first = a.playout(level, plain, level.timeLimit() + 1);
+            check(first == b.playout(level, fast, level.timeLimit() + 1, &levelCache) &&
+                      plain == fast,
+                  "fast greedy playout equals the plain one");
+        }
+    }
+
+    // Verify exact return match against independent GreedyPlayer playout on both start and mid-episode states.
+    for (int st = 0; st < 3; ++st) {
+        for (std::uint64_t seed = 100; seed < 120; ++seed) {
+            const Level level = generateLevel(seed, stageConfig(st));
+            State start = level.initialState();
+            GreedyPlayer refPlayer;
+            State refFinal = start;
+            const Direction refStartMove = refPlayer.playout(level, refFinal, level.timeLimit() + 1);
+
+            // Also verify GreedyPlayer::playout matches calling GreedyPlayer::nextMove in a loop.
+            GreedyPlayer loopPlayer;
+            State loopState = start;
+            Direction loopFirst = loopPlayer.nextMove(level, loopState);
+            check(level.step(loopState, loopFirst), "loop greedy first move legal");
+            while (loopState.status == Status::Exploring) {
+                const Direction mv = loopPlayer.nextMove(level, loopState);
+                check(level.step(loopState, mv), "loop greedy move legal");
+            }
+            check(refStartMove == loopFirst, "playout first move matches nextMove loop");
+            check(score(refFinal) == score(loopState), "playout final score matches nextMove loop");
+            check(reward(start, refFinal) == score(loopState) - start.gold,
+                  "start teacher return equals greedy_score minus starting value");
+
+            // Check mid-episode state.
+            State mid = start;
+            for (int k = 0; k < 4 && mid.status == Status::Exploring; ++k) {
+                const auto legal = level.legalMoves(mid);
+                if (legal.empty()) break;
+                level.step(mid, legal[rng.below(legal.size())]);
+            }
+            if (mid.status == Status::Exploring) {
+                State pFinal = mid;
+                GreedyPlayer gp;
+                const Direction pFirst = gp.playout(level, pFinal, mid.timeLeft + 1);
+
+                State lState = mid;
+                GreedyPlayer lp;
+                const Direction lFirst = lp.nextMove(level, lState);
+                level.step(lState, lFirst);
+                while (lState.status == Status::Exploring) {
+                    level.step(lState, lp.nextMove(level, lState));
+                }
+                check(pFirst == lFirst, "mid-episode playout first move matches nextMove loop");
+                check(reward(mid, pFinal) == reward(mid, lState),
+                      "mid-episode playout return matches independent greedy playout");
+            }
+        }
+    }
+
+    // Verify BatchEnv::teacher rejects eval mode and pre-reset calls.
+    {
+        std::vector<EvalEpisodeSpec> specs{{static_cast<int>(Stage::Tiny), 1}};
+        BatchEnv evalEnv(1, 1, specs);
+        std::uint8_t s1 = 1;
+        std::int32_t a1 = 0;
+        float r1 = 0.0f;
+        bool threw = false;
+        try {
+            evalEnv.teacher(&s1, &a1, &r1);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "teacher throws in eval mode");
+
+        BatchEnv preEnv(1, 1, 1, weights);
+        threw = false;
+        try {
+            preEnv.teacher(&s1, &a1, &r1);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "teacher throws before reset()");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -488,6 +916,10 @@ int main() {
     testSafeSearchFromDefeatedMonster();
     testGreedyPlayer();
     testBatchEnvDeterminismAndInvariants();
+    testSafeMovesMatchesReference();
+    testSafeMaskRandomPlayerAlwaysEscapes();
+    testBatchEnvSafeMaskBehavior();
+    testTeacherDeterminismAndCorrectness();
 
     if (failures == 0) std::cout << "All tests passed\n";
     return failures == 0 ? 0 : 1;

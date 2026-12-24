@@ -26,7 +26,9 @@ from ppo import (
     load_checkpoint,
     set_global_seeds,
     set_rng_state,
+    teacher_schedule,
 )
+from train import _open_csv_append, build_log_fieldnames
 
 
 def test_gae() -> None:
@@ -359,6 +361,247 @@ def test_ppo_overfit_batch() -> None:
     )
 
 
+def _fill_synthetic_rollout(trainer: PPOTrainer, device: torch.device, seed: int) -> None:
+    set_global_seeds(seed)
+    buf = trainer.buffer
+    buf.near.copy_(torch.randn_like(buf.near) * 0.1)
+    buf.far.copy_(torch.randn_like(buf.far) * 0.1)
+    buf.numbers.copy_(torch.randn_like(buf.numbers) * 0.1)
+    buf.legal_mask.fill_(True)
+    # Mask out one action on half the rows so masked log_probs are exercised.
+    buf.legal_mask[:, ::2, 3] = False
+    buf.actions.copy_(torch.randint(0, 3, buf.actions.shape, device=device))
+    buf.returns.copy_(torch.randn_like(buf.returns) * 0.5)
+    buf.advantages.copy_(torch.randn_like(buf.advantages))
+    buf.values.zero_()
+    with torch.no_grad():
+        n_f = buf.near.reshape(-1, *buf.near.shape[2:])
+        f_f = buf.far.reshape(-1, *buf.far.shape[2:])
+        s_f = buf.numbers.reshape(-1, buf.numbers.shape[2])
+        m_f = buf.legal_mask.reshape(-1, buf.legal_mask.shape[2])
+        a_f = buf.actions.reshape(-1)
+        logits0, _ = trainer._forward_model(n_f, f_f, s_f)
+        lp0 = masked_log_probs(logits0, m_f).gather(-1, a_f.unsqueeze(-1)).squeeze(-1)
+        buf.log_probs.copy_(lp0.reshape(buf.log_probs.shape))
+
+
+def test_teacher_microbatch_equivalence() -> None:
+    # Use CPU exact fp32 so TF32 / cuDNN batch-size algorithm differences do not mask math bugs.
+    device = torch.device("cpu")
+    set_global_seeds(4242)
+    base_model = DungeonNet.from_env()
+    base_sd = copy.deepcopy(base_model.state_dict())
+
+    def run_once(microbatch_size: int):
+        m = DungeonNet.from_env()
+        m.load_state_dict(copy.deepcopy(base_sd))
+        cfg = PPOConfig(
+            num_envs=16,
+            num_steps=8,
+            epochs=1,
+            minibatch_size=128,
+            microbatch_size=microbatch_size,
+            target_kl=0.0,
+            use_bf16=False,
+            teacher_frac=0.1,
+            teacher_coef_start=0.5,
+        )
+        tr = PPOTrainer(model=m, cfg=cfg, device=device)
+        _fill_synthetic_rollout(tr, device, seed=9001)
+        tr.buffer.ensure_teacher_buffers()
+        # Uneven label counts across microbatches so mean-of-means would fail.
+        t_act = torch.full(tr.buffer.actions.shape, -1, dtype=torch.int64, device=device)
+        t_used = torch.zeros(tr.buffer.actions.shape, dtype=torch.bool, device=device)
+        flat_act = t_act.reshape(-1)
+        flat_used = t_used.reshape(-1)
+        for idx in (0, 1, 2, 3, 5, 19, 95, 127):
+            flat_act[idx] = idx % 3
+            flat_used[idx] = True
+        tr.buffer.teacher_action.copy_(t_act)
+        tr.buffer.teacher_used.copy_(t_used)
+
+        captured_grads: dict[str, torch.Tensor] = {}
+        orig_clip = torch.nn.utils.clip_grad_norm_
+
+        def capture_clip(params, max_norm, *args, **kwargs):
+            for name, p in m.named_parameters():
+                if p.grad is not None:
+                    captured_grads[name] = p.grad.detach().clone()
+            return orig_clip(params, max_norm, *args, **kwargs)
+
+        torch.nn.utils.clip_grad_norm_ = capture_clip
+        try:
+            set_global_seeds(12345)
+            stats = tr.update(lr=1e-4, ent_coef=0.01, teacher_coef=0.5)
+        finally:
+            torch.nn.utils.clip_grad_norm_ = orig_clip
+        return stats, captured_grads, {k: v.detach().clone() for k, v in m.state_dict().items()}
+
+    s_full, g_full, p_full = run_once(0)
+    s_micro, g_micro, p_micro = run_once(17)
+
+    assert s_full["teacher_ce"] > 0.0
+    assert abs(s_full["teacher_ce"] - s_micro["teacher_ce"]) < 1e-5, (
+        f"teacher_ce mismatch: {s_full['teacher_ce']} vs {s_micro['teacher_ce']}"
+    )
+    assert abs(s_full["policy_loss"] - s_micro["policy_loss"]) < 1e-5
+    assert set(g_full.keys()) == set(g_micro.keys())
+    for name in g_full:
+        assert torch.allclose(g_full[name], g_micro[name], atol=1e-5, rtol=1e-4), (
+            f"Grad mismatch on {name}: max diff {(g_full[name] - g_micro[name]).abs().max().item()}"
+        )
+    for name in p_full:
+        assert torch.allclose(p_full[name], p_micro[name], atol=1e-6, rtol=1e-5), (
+            f"Param mismatch on {name}"
+        )
+    print("  [ok] Teacher loss and gradients match exactly with and without microbatches")
+
+
+def test_teacher_ignores_worse_return_and_zero_coef() -> None:
+    # Run on CPU for deterministic bit-exact gradient comparison (cuDNN conv backward is non-det).
+    device = torch.device("cpu")
+    set_global_seeds(5151)
+    base_model = DungeonNet.from_env()
+    base_sd = copy.deepcopy(base_model.state_dict())
+
+    # 1) Label with lower or equal return than network's is ignored; disallowed mask action dropped.
+    class FakeEnv:
+        def __init__(self, n: int) -> None:
+            self.num_envs = n
+            self.near = np.zeros((n, base_model.near_channels, base_model.near_size, base_model.near_size), dtype=np.float32)
+            self.far = np.zeros((n, base_model.far_channels, base_model.far_size, base_model.far_size), dtype=np.float32)
+            self.numbers = np.zeros((n, base_model.num_features), dtype=np.float32)
+            self.numbers[:, REWARD_SCALE_INDEX] = 10.0 / REWARD_SCALE_UNIT  # scale = 10.0
+            self.legal_mask = np.ones((n, 4), dtype=np.uint8)
+            self.legal_mask[2, 3] = 0  # disallow action 3 on env 2
+            self.reward = np.zeros((n,), dtype=np.float32)
+            self.done = np.zeros((n,), dtype=np.uint8)
+            self.step_count = 0
+
+        def reset(self):
+            return self.near, self.far, self.numbers, self.legal_mask
+
+        def teacher(self, select):
+            acts = np.full(self.num_envs, -1, dtype=np.int32)
+            rets = np.zeros(self.num_envs, dtype=np.float32)
+            for i in range(self.num_envs):
+                if select[i]:
+                    if i == 0:
+                        acts[i], rets[i] = 0, 100.0  # scaled 10.0 > network return (~0)
+                    elif i == 1:
+                        acts[i], rets[i] = 1, -100.0  # scaled -10.0 < network return (~0)
+                    elif i == 2:
+                        acts[i], rets[i] = 3, 100.0  # disallowed by legal_mask -> dropped
+                    else:
+                        acts[i], rets[i] = 2, 0.0
+            return acts, rets
+
+        def step(self, actions):
+            self.step_count += 1
+            self.reward[:] = 0.0
+            self.done[:] = 1  # end every step so return == 0.0
+            return self.near, self.far, self.numbers, self.legal_mask, self.reward, self.done
+
+    cfg_t = PPOConfig(
+        num_envs=4,
+        num_steps=2,
+        epochs=1,
+        minibatch_size=8,
+        microbatch_size=0,
+        target_kl=0.0,
+        use_bf16=False,
+        teacher_frac=1.0,
+        teacher_coef_start=0.5,
+    )
+    m_t = DungeonNet.from_env()
+    m_t.load_state_dict(copy.deepcopy(base_sd))
+    tr_t = PPOTrainer(model=m_t, cfg=cfg_t, device=device)
+    fake = FakeEnv(4)
+    stats = tr_t.collect_rollout(fake, obs_initialized=False, teacher_coef=0.5)
+    assert tr_t.buffer.teacher_action is not None
+    # Env 0: kept and used (10.0 > 0.0). Env 1: kept, NOT used (-10.0 < 0.0).
+    # Env 2: dropped (-1) because action 3 is masked. Env 3: equal return -> NOT used.
+    assert torch.all(tr_t.buffer.teacher_action[:, 0] == 0)
+    assert torch.all(tr_t.buffer.teacher_action[:, 1] == 1)
+    assert torch.all(tr_t.buffer.teacher_action[:, 2] == -1)
+    assert torch.all(tr_t.buffer.teacher_used[:, 0])
+    assert not torch.any(tr_t.buffer.teacher_used[:, 1])
+    assert not torch.any(tr_t.buffer.teacher_used[:, 2])
+    assert not torch.any(tr_t.buffer.teacher_used[:, 3])
+    assert abs(stats["teacher_used"] - (1.0 / 3.0)) < 1e-5, f"got {stats['teacher_used']}"
+
+    # 2) teacher_coef == 0 gives exact same gradients as plain PPO (and allocates no teacher buffers).
+    def run_zero(populate_teacher: bool):
+        m = DungeonNet.from_env()
+        m.load_state_dict(copy.deepcopy(base_sd))
+        cfg = PPOConfig(
+            num_envs=8,
+            num_steps=8,
+            epochs=1,
+            minibatch_size=64,
+            microbatch_size=16,
+            target_kl=0.0,
+            use_bf16=False,
+        )
+        tr = PPOTrainer(model=m, cfg=cfg, device=device)
+        assert tr.buffer.teacher_action is None and tr.buffer.teacher_used is None
+        _fill_synthetic_rollout(tr, device, seed=777)
+        if populate_teacher:
+            tr.buffer.ensure_teacher_buffers()
+            tr.buffer.teacher_action.fill_(0)
+            tr.buffer.teacher_used.fill_(True)
+        grads: dict[str, torch.Tensor] = {}
+        orig_clip = torch.nn.utils.clip_grad_norm_
+
+        def capture_clip(params, max_norm, *args, **kwargs):
+            for name, p in m.named_parameters():
+                if p.grad is not None:
+                    grads[name] = p.grad.detach().clone()
+            return orig_clip(params, max_norm, *args, **kwargs)
+
+        torch.nn.utils.clip_grad_norm_ = capture_clip
+        try:
+            set_global_seeds(555)
+            st = tr.update(lr=1e-4, ent_coef=0.01, teacher_coef=0.0)
+        finally:
+            torch.nn.utils.clip_grad_norm_ = orig_clip
+        return st, grads
+
+    s0, g0 = run_zero(False)
+    s1, g1 = run_zero(True)
+    assert s0["teacher_ce"] == 0.0 and s1["teacher_ce"] == 0.0
+    for name in g0:
+        assert torch.equal(g0[name], g1[name]), f"teacher_coef=0 changed gradient on {name}"
+    print("  [ok] Worse/equal/masked teacher labels ignored and coef=0 gives exact PPO gradients")
+
+
+def test_teacher_fade_and_csv_header() -> None:
+    assert teacher_schedule(0.5, 0.6, 0.0) == 0.5
+    assert abs(teacher_schedule(0.5, 0.6, 0.3) - 0.25) < 1e-12
+    assert teacher_schedule(0.5, 0.6, 0.6) == 0.0
+    assert teacher_schedule(0.5, 0.6, 0.75) == 0.0
+    assert teacher_schedule(0.5, 0.6, 1.0) == 0.0
+    assert teacher_schedule(0.0, 0.6, 0.1) == 0.0
+
+    # CSV header mismatch rotates to a suffixed file instead of misaligning columns.
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "log.csv"
+        p.write_text("iter,steps,old_col\n1,100,foo\n", encoding="utf-8")
+        new_fields = build_log_fieldnames()
+        f, writer = _open_csv_append(p, new_fields)
+        try:
+            new_path = Path(f.name)
+            assert new_path != p and new_path.name == "log_v2.csv"
+            row = {k: "0" for k in new_fields}
+            writer.writerow(row)
+        finally:
+            f.close()
+        assert p.read_text(encoding="utf-8") == "iter,steps,old_col\n1,100,foo\n"
+        lines = new_path.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 2 and lines[0].split(",") == new_fields
+    print("  [ok] Teacher fade hits exact 0 at --teacher-until and CSV header mismatch rotates")
+
+
 def main() -> None:
     t0 = time.perf_counter()
     print("Running learn unit tests...")
@@ -368,6 +611,9 @@ def main() -> None:
     test_grow_from()
     test_checkpoint_resume()
     test_ppo_overfit_batch()
+    test_teacher_microbatch_equivalence()
+    test_teacher_ignores_worse_return_and_zero_coef()
+    test_teacher_fade_and_csv_header()
     print(f"All learn tests passed in {time.perf_counter() - t0:.2f} s")
 
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agent/Observation.h"
 #include "sim/Level.h"
 
 #include <cstddef>
@@ -11,6 +12,12 @@ class GreedyPlayer {
 public:
     void reset();
     Direction nextMove(const Level& level, const State& state);
+    // Plays from `state` until the episode finishes (or `maxMoves` is reached),
+    // caching the level's reverse-Dijkstra distances across replans.
+    // Returns the first move and updates `state` in place to the final state.
+    // With a LevelCache the escape checks are much faster; the moves are the same.
+    Direction playout(const Level& level, State& state, int maxMoves,
+                      const LevelCache* levelCache = nullptr);
 
 private:
     const Level* level_ = nullptr;

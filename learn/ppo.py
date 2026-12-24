@@ -41,6 +41,15 @@ def linear_schedule(start: float, end: float, fraction: float) -> float:
     return float(start + (end - start) * f)
 
 
+def teacher_schedule(coef_start: float, until: float, fraction: float) -> float:
+    """Linearly fade teacher weight from ``coef_start`` at 0 to exactly 0 at ``until``."""
+    if coef_start <= 0.0 or until <= 0.0 or fraction >= until:
+        return 0.0
+    if fraction <= 0.0:
+        return float(coef_start)
+    return float(coef_start * (1.0 - fraction / until))
+
+
 def curriculum_weights(fraction: float) -> list[float]:
     """Linearly interpolate base-stage episode-start weights at progress ``fraction``."""
     f = max(0.0, min(1.0, float(fraction)))
@@ -153,9 +162,21 @@ class RolloutBuffer:
         self.advantages = torch.zeros((num_steps, num_envs), dtype=torch.float32, device=device)
         self.returns = torch.zeros((num_steps, num_envs), dtype=torch.float32, device=device)
 
+        # Lazily allocated only when greedy teacher labels are active.
+        self.teacher_action: torch.Tensor | None = None
+        self.teacher_return: torch.Tensor | None = None
+        self.teacher_used: torch.Tensor | None = None
+
+    def ensure_teacher_buffers(self) -> None:
+        if self.teacher_action is None:
+            shape = (self.num_steps, self.num_envs)
+            self.teacher_action = torch.full(shape, -1, dtype=torch.int64, device=self.device)
+            self.teacher_return = torch.zeros(shape, dtype=torch.float32, device=self.device)
+            self.teacher_used = torch.zeros(shape, dtype=torch.bool, device=self.device)
+
     @property
     def nbytes(self) -> int:
-        tensors = (
+        tensors: list[torch.Tensor] = [
             self.near,
             self.far,
             self.numbers,
@@ -167,7 +188,10 @@ class RolloutBuffer:
             self.dones,
             self.advantages,
             self.returns,
-        )
+        ]
+        for opt in (self.teacher_action, self.teacher_return, self.teacher_used):
+            if opt is not None:
+                tensors.append(opt)
         return sum(t.numel() * t.element_size() for t in tensors)
 
 
@@ -195,6 +219,9 @@ class PPOConfig:
     channels_last: bool = False
     reward_scale_unit: float = REWARD_SCALE_UNIT
     reward_scale_index: int = REWARD_SCALE_INDEX
+    teacher_frac: float = 0.0
+    teacher_coef_start: float = 0.0
+    teacher_coef_end: float = 0.0
 
 
 class EpisodeTracker:
@@ -323,6 +350,19 @@ class PPOTrainer:
             )
 
         self._reward_scales_np = np.ones((n,), dtype=np.float32)
+        self._teacher_rng: np.random.Generator | None = None
+
+    def get_teacher_rng_state(self) -> dict[str, Any] | None:
+        if self._teacher_rng is None:
+            return None
+        return self._teacher_rng.bit_generator.state
+
+    def set_teacher_rng_state(self, state: dict[str, Any] | None) -> None:
+        if state is None:
+            return
+        if self._teacher_rng is None:
+            self._teacher_rng = np.random.default_rng()
+        self._teacher_rng.bit_generator.state = state
 
     def _upload_obs(
         self, near: np.ndarray, far: np.ndarray, numbers: np.ndarray, mask: np.ndarray
@@ -367,6 +407,7 @@ class PPOTrainer:
         env: dungeon_env.DungeonEnv,
         obs_initialized: bool,
         tracker: EpisodeTracker | None = None,
+        teacher_coef: float = 0.0,
     ) -> dict[str, float]:
         """Collect ``cfg.num_steps`` transitions across ``cfg.num_envs`` environments."""
         self.model.eval()
@@ -378,9 +419,20 @@ class PPOTrainer:
         t_env = 0.0
         t_inf = 0.0
         t_copy = 0.0
+        t_teacher = 0.0
         rs_idx = self.cfg.reward_scale_index
         rs_unit = self.cfg.reward_scale_unit
         episodes_finished = 0
+
+        use_teacher = self.cfg.teacher_frac > 0.0 and teacher_coef > 0.0
+        k_teacher = 0
+        if use_teacher:
+            buf.ensure_teacher_buffers()
+            if self._teacher_rng is None:
+                self._teacher_rng = np.random.default_rng(int(np.random.randint(0, 2**31 - 1)))
+            k_teacher = min(self.cfg.num_envs, max(0, round(self.cfg.teacher_frac * self.cfg.num_envs)))
+            if k_teacher == 0:
+                use_teacher = False
 
         for step in range(self.cfg.num_steps):
             # Store current observation before stepping.
@@ -391,6 +443,34 @@ class PPOTrainer:
 
             # Capture reward scale from observation BEFORE stepping (on done, env auto-resets).
             np.multiply(env.numbers[:, rs_idx], rs_unit, out=self._reward_scales_np)
+
+            if use_teacher:
+                t_sel0 = time.perf_counter()
+                select = np.zeros(self.cfg.num_envs, dtype=np.uint8)
+                chosen = self._teacher_rng.choice(self.cfg.num_envs, size=k_teacher, replace=False)
+                select[chosen] = 1
+                t_actions, t_returns = env.teacher(select)
+                t_teacher += time.perf_counter() - t_sel0
+
+                # Drop labels whose greedy move is disallowed by the current mask.
+                valid_act = t_actions >= 0
+                if np.any(valid_act):
+                    vi = np.nonzero(valid_act)[0]
+                    disallowed = env.legal_mask[vi, t_actions[vi]] == 0
+                    if np.any(disallowed):
+                        drop_idx = vi[disallowed]
+                        t_actions[drop_idx] = -1
+                        t_returns[drop_idx] = 0.0
+
+                scaled_t_ret = np.where(
+                    t_actions >= 0, t_returns / self._reward_scales_np, np.float32(0.0)
+                ).astype(np.float32, copy=False)
+                buf.teacher_action[step].copy_(
+                    torch.from_numpy(t_actions).to(device=self.device, dtype=torch.int64)
+                )
+                buf.teacher_return[step].copy_(
+                    torch.from_numpy(scaled_t_ret).to(device=self.device, dtype=torch.float32)
+                )
 
             t0 = time.perf_counter()
             logits, value = self._forward_model(self._cur_near, self._cur_far, self._cur_numbers)
@@ -450,6 +530,16 @@ class PPOTrainer:
         )
         buf.advantages.copy_(advantages)
         buf.returns.copy_(returns)
+
+        teacher_used_frac = 0.0
+        if use_teacher and buf.teacher_action is not None and buf.teacher_return is not None:
+            t_valid = buf.teacher_action >= 0
+            t_used = t_valid & (buf.teacher_return > buf.returns)
+            buf.teacher_used.copy_(t_used)
+            n_valid = int(t_valid.sum().item())
+            n_used = int(t_used.sum().item())
+            teacher_used_frac = (n_used / n_valid) if n_valid > 0 else 0.0
+
         self._sync_if_cuda()
         t_inf += time.perf_counter() - t0
 
@@ -457,10 +547,12 @@ class PPOTrainer:
             "t_env": t_env,
             "t_inf": t_inf,
             "t_copy": t_copy,
+            "t_teacher": t_teacher,
+            "teacher_used": teacher_used_frac,
             "episodes_finished": float(episodes_finished),
         }
 
-    def update(self, lr: float, ent_coef: float) -> dict[str, float]:
+    def update(self, lr: float, ent_coef: float, teacher_coef: float = 0.0) -> dict[str, float]:
         """Run PPO epochs over the current rollout buffer."""
         self.model.train()
         for pg in self.optimizer.param_groups:
@@ -482,6 +574,14 @@ class PPOTrainer:
         ret_flat = buf.returns.reshape(batch_size)
         val_flat = buf.values.reshape(batch_size)
 
+        use_teacher = (
+            teacher_coef > 0.0
+            and buf.teacher_action is not None
+            and buf.teacher_used is not None
+        )
+        t_act_flat = buf.teacher_action.reshape(batch_size) if use_teacher else None
+        t_used_flat = buf.teacher_used.reshape(batch_size) if use_teacher else None
+
         # Explained variance in float32.
         y_var = ret_flat.var(unbiased=False)
         explained_var = (
@@ -499,6 +599,8 @@ class PPOTrainer:
         total_kl = 0.0
         total_clip = 0.0
         total_gnorm = 0.0
+        total_t_ce = 0.0
+        teacher_updates = 0
         updates = 0
         epochs_run = 0
         early_stop = False
@@ -513,12 +615,16 @@ class PPOTrainer:
                 mb_adv_all = adv_flat[idx]
                 mb_adv_all = (mb_adv_all - mb_adv_all.mean()) / (mb_adv_all.std(unbiased=False) + 1e-8)
 
+                mb_t_used = t_used_flat[idx] if use_teacher else None
+                mb_t_count = int(mb_t_used.sum().item()) if mb_t_used is not None else 0
+
                 self.optimizer.zero_grad(set_to_none=True)
                 mb_pg = 0.0
                 mb_vf = 0.0
                 mb_ent = 0.0
                 mb_kl = 0.0
                 mb_clip = 0.0
+                mb_t_ce = 0.0
 
                 for m_start in range(0, mb_n, micro_size):
                     m_end = min(m_start + micro_size, mb_n)
@@ -560,6 +666,14 @@ class PPOTrainer:
                         vf_loss = F.mse_loss(new_val_f32, m_ret)
 
                     loss = (pg_loss + self.cfg.vf_coef * vf_loss - ent_coef * entropy) * weight
+                    if use_teacher and mb_t_count > 0:
+                        m_t_used = mb_t_used[m_start:m_end]
+                        if bool(m_t_used.any().item()):
+                            m_t_act = t_act_flat[m_idx][m_t_used]
+                            m_t_lp = log_probs[m_t_used].gather(-1, m_t_act.unsqueeze(-1)).squeeze(-1)
+                            t_ce_contrib = -m_t_lp.sum() / mb_t_count
+                            loss = loss + teacher_coef * t_ce_contrib
+                            mb_t_ce += float(t_ce_contrib.item())
                     loss.backward()
 
                     mb_pg += float(pg_loss.item()) * weight
@@ -577,6 +691,9 @@ class PPOTrainer:
                 total_kl += mb_kl
                 total_clip += mb_clip
                 total_gnorm += float(grad_norm.item())
+                if use_teacher and mb_t_count > 0:
+                    total_t_ce += mb_t_ce
+                    teacher_updates += 1
                 updates += 1
 
                 if self.cfg.target_kl > 0.0 and mb_kl > self.cfg.target_kl:
@@ -597,6 +714,7 @@ class PPOTrainer:
             "approx_kl": total_kl / denom,
             "clip_frac": total_clip / denom,
             "grad_norm": total_gnorm / denom,
+            "teacher_ce": (total_t_ce / teacher_updates) if teacher_updates > 0 else 0.0,
             "explained_var": float(explained_var.item()),
             "epochs_run": float(epochs_run),
             "early_stop": float(1.0 if early_stop else 0.0),

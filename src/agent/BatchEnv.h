@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/Observation.h"
+#include "agent/SafeMoves.h"
 #include "agent/Stages.h"
 #include "sim/Level.h"
 
@@ -63,6 +64,17 @@ public:
     // Gives every future training episode its own time limit and danger (see variedConfig).
     void setVaryConditions(bool vary);
 
+    // When enabled, legal masks only offer moves with a verified safe route to the exit in time
+    // (falling back to plain legal moves if none are safe). Works in train and eval mode;
+    // must be called before reset().
+    void setSafeMask(bool enabled);
+
+    // Training mode only, after reset() and before step(): for every env with select[i] != 0,
+    // plays GreedyPlayer from a copy of the slot's current state to the end without mutating the
+    // slot, writing greedy's first move and unscaled return-to-go value(final) - value(now).
+    // For unselected envs writes -1 and 0.
+    void teacher(const std::uint8_t* select, std::int32_t* actionOut, float* returnOut) const;
+
     void reset(float* nearOut, float* farOut, float* numbersOut, std::uint8_t* legalMaskOut);
     void step(const std::int32_t* actions, const StepBuffers& out);
 
@@ -89,15 +101,16 @@ private:
         Level level{Dungeon(1, 1)};
         State state;
         LevelCache cache;
+        SafeMoveCache safeCache;
         ObservationBuilder obsBuilder;
     };
 
     std::uint64_t nextSeed(EnvSlot& slot);
     std::int32_t sampleStage(EnvSlot& slot, const std::vector<double>& cdf);
     void startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t levelSeed);
-    void writeLegalMask(const EnvSlot& slot, std::uint8_t* maskOut) const;
+    void writeLegalMask(EnvSlot& slot, std::uint8_t* maskOut) const;
     void writeInfo(const EpisodeInfo& info, int envIdx, const StepBuffers& out) const;
-    void parallelFor(const std::function<void(int)>& fn);
+    void parallelFor(const std::function<void(int)>& fn) const;
     void workerLoop();
 
     int numEnvs_ = 0;
@@ -105,6 +118,7 @@ private:
     bool evalMode_ = false;
     bool hasReset_ = false;
     bool varyConditions_ = false;
+    bool safeMask_ = false;
 
     std::vector<double> stageCdf_;
     std::vector<EvalEpisodeSpec> evalSpecs_;
@@ -112,12 +126,12 @@ private:
 
     // Persistent thread pool (numThreads_ - 1 worker threads; calling thread runs too).
     std::vector<std::thread> workers_;
-    std::mutex poolMutex_;
-    std::condition_variable workCv_;
-    std::condition_variable doneCv_;
-    std::function<void(int)> currentTask_;
-    std::atomic<int> nextIndex_{0};
-    std::uint64_t jobGeneration_ = 0;
-    int activeWorkers_ = 0;
+    mutable std::mutex poolMutex_;
+    mutable std::condition_variable workCv_;
+    mutable std::condition_variable doneCv_;
+    mutable std::function<void(int)> currentTask_;
+    mutable std::atomic<int> nextIndex_{0};
+    mutable std::uint64_t jobGeneration_ = 0;
+    mutable int activeWorkers_ = 0;
     bool stopPool_ = false;
 };

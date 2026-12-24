@@ -35,6 +35,7 @@ add_library(dungeon_agent STATIC
   src/agent/ExactSolver.cpp
   src/agent/QLearning.cpp
   src/agent/GreedyPlayer.cpp
+  src/agent/SafeMoves.cpp
   src/agent/Observation.cpp
   src/agent/BatchEnv.cpp)
 target_include_directories(dungeon_agent PUBLIC src)

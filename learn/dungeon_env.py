@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from pathlib import Path
 from typing import Sequence
 
@@ -10,6 +11,14 @@ import numpy as np
 
 
 def _find_library() -> Path:
+    env_lib = os.environ.get("DUNGEON_ENV_LIB")
+    if env_lib:
+        path = Path(env_lib)
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"DUNGEON_ENV_LIB is set to {env_lib!r}, but the file does not exist."
+            )
+        return path
     repo_root = Path(__file__).resolve().parent.parent
     build_dir = repo_root / "build"
     candidates = [
@@ -91,6 +100,17 @@ def _load_lib() -> ctypes.CDLL:
 
     lib.dungeon_env_set_vary_conditions.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.dungeon_env_set_vary_conditions.restype = ctypes.c_int
+
+    lib.dungeon_env_set_safe_mask.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.dungeon_env_set_safe_mask.restype = ctypes.c_int
+
+    lib.dungeon_env_teacher.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    lib.dungeon_env_teacher.restype = ctypes.c_int
 
     lib.dungeon_env_reset.argtypes = [
         ctypes.c_void_p,
@@ -326,6 +346,32 @@ class DungeonEnv:
         """Give each future training episode its own time limit and danger."""
         if _LIB.dungeon_env_set_vary_conditions(self._handle, int(vary)) != 0:
             raise RuntimeError(_last_error())
+
+    def set_safe_mask(self, enabled: bool) -> None:
+        """Restrict legal masks to moves with a verified safe route to exit in time."""
+        if _LIB.dungeon_env_set_safe_mask(self._handle, int(enabled)) != 0:
+            raise RuntimeError(_last_error())
+
+    def teacher(self, select: np.ndarray | Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
+        """Run GreedyPlayer from selected training slots without mutating env state.
+
+        Returns ``(actions, returns)`` of shapes ``(num_envs,)`` with dtypes ``(int32, float32)``.
+        Unselected slots receive ``(-1, 0.0)``.
+        """
+        sel = np.ascontiguousarray(select, dtype=np.uint8)
+        if sel.shape != (self.num_envs,):
+            raise ValueError(f"select must have shape ({self.num_envs},), got {sel.shape}")
+        actions = np.empty((self.num_envs,), dtype=np.int32)
+        returns = np.empty((self.num_envs,), dtype=np.float32)
+        rc = _LIB.dungeon_env_teacher(
+            self._handle,
+            sel.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            actions.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            returns.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        if rc != 0:
+            raise RuntimeError(_last_error())
+        return actions, returns
 
     def reset(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         rc = _LIB.dungeon_env_reset(
