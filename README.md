@@ -184,6 +184,29 @@ Run outputs (`config.json`, `log.csv`, `eval.csv`, `last.pt`, `best.pt`) are wri
 `runs/<name>/` (git-ignored). Quick evaluation during training uses seeds `10000+`,
 training uses seeds `1000000+`, and final evaluation uses seeds `0..999`.
 
+#### Results after 50 million steps
+
+One network, 1000 unseen levels per stage (seeds 0..999), always taking the most likely move.
+The learning rate was lowered by hand once, at 11 million steps: the run was stopped and
+continued with `--resume --lr 1.4e-4 --lr-end 2e-5`, because most updates were stopping early.
+
+| Stage | Network | Greedy player | Network / greedy | Escapes |
+| --- | ---: | ---: | ---: | ---: |
+| tiny (7x7) | 14.3 | 15.1 | 95% | 98.8% |
+| small (12x12) | 43.7 | 48.8 | 89% | 97.3% |
+| medium (20x16) | 86.3 | 99.2 | 87% | 96.4% |
+| large (40x28) | 218.1 | 256.8 | 85% | 93.6% |
+| full (80x55) | 463.1 | 548.7 | 84% | 90.4% |
+| *never trained on:* | | | | |
+| tight (half the time) | 247.0 | 293.0 | 84% | 90.9% |
+| loose (1.6 times the time) | 577.9 | 811.0 | 71% | 87.8% |
+| deadly (more monsters and hazards) | 252.4 | 517.2 | 49% | 63.6% |
+| huge (120x80) | 636.1 | 833.5 | 76% | 85.9% |
+
+On tiny levels the network reaches 94.1% of the best possible score. It does not beat the
+greedy player on average on any stage. Sampling moves (`--sample`) scores higher on eight of
+the nine stages, most clearly on loose (657.4) and huge (678.4).
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
