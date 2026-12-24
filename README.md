@@ -298,6 +298,19 @@ every stage, but tiny is close to a tie. The largest gains are on loose and dead
 outside the training range. The comparison is not at equal training: this network had 8 million
 decisions on top of the third-round network's training.
 
+#### Look-ahead search on top of destination choice
+
+Because the rules are known and moves are deterministic, `DestSearch` can run batched Gumbel
+AlphaZero tree search on top of a trained `DestNet` checkpoint (no extra training required):
+
+```
+# Tests
+DUNGEON_ENV_LIB=$PWD/build/next/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/test_search.py
+
+# Evaluate with look-ahead search (--sims 0 runs plain argmax)
+DUNGEON_ENV_LIB=$PWD/build/next/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_search.py runs/dest/step2_dest.pt --stages small large full --levels 1000 --seed-start 0 --sims 32 --top 16 --leaf playout --backup max --games-parallel 256 --num-threads 8 --csv runs/search_eval.csv
+```
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator

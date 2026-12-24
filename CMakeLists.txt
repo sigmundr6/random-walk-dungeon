@@ -38,7 +38,8 @@ add_library(dungeon_agent STATIC
   src/agent/SafeMoves.cpp
   src/agent/Observation.cpp
   src/agent/BatchEnv.cpp
-  src/agent/DestEnv.cpp)
+  src/agent/DestEnv.cpp
+  src/agent/DestSearch.cpp)
 target_include_directories(dungeon_agent PUBLIC src)
 target_link_libraries(dungeon_agent PUBLIC dungeon_core)
 set_warnings(dungeon_agent)
@@ -95,6 +96,11 @@ add_executable(dest_tests tests/DestTests.cpp)
 target_link_libraries(dest_tests PRIVATE dungeon_agent)
 set_warnings(dest_tests)
 add_test(NAME dest_tests COMMAND dest_tests)
+
+add_executable(search_tests tests/SearchTests.cpp)
+target_link_libraries(search_tests PRIVATE dungeon_agent)
+set_warnings(search_tests)
+add_test(NAME search_tests COMMAND search_tests)
 
 add_executable(dungeon_tiny_benchmark src/tools/TinyBenchmark.cpp)
 target_link_libraries(dungeon_tiny_benchmark PRIVATE dungeon_agent)

@@ -18,6 +18,20 @@ extern "C" {
 
 typedef struct DungeonBatchEnv DungeonBatchEnv;
 typedef struct DungeonDestEnv DungeonDestEnv;
+typedef struct DungeonDestSearch DungeonDestSearch;
+
+typedef struct DungeonSearchOptions {
+    int32_t sims;
+    int32_t top_m;
+    int32_t leaf_mode;       /* 0 = value, 1 = playout */
+    int32_t backup_mode;     /* 0 = mean, 1 = max */
+    float gumbel_scale;
+    float max_visit_init;
+    float value_scale;
+    int32_t max_nodes;
+    uint64_t seed;
+    int32_t vary_conditions;
+} DungeonSearchOptions;
 
 DUNGEON_API int dungeon_near_size(void);
 DUNGEON_API int dungeon_near_channels(void);
@@ -94,6 +108,40 @@ DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, f
                                   int32_t* gold_out, int32_t* status_out, int32_t* moves_out,
                                   int32_t* decisions_out, uint64_t* seed_out, int32_t* stage_out,
                                   int32_t* total_gold_out);
+
+DUNGEON_API DungeonDestSearch* dungeon_search_create_train(
+    int num_games, int num_threads, const DungeonSearchOptions* opts,
+    const float* stage_weights, int num_weights);
+DUNGEON_API DungeonDestSearch* dungeon_search_create_eval(
+    int num_games, int num_threads, const DungeonSearchOptions* opts,
+    const int32_t* stages, const uint64_t* seeds);
+DUNGEON_API void dungeon_search_destroy(DungeonDestSearch* search);
+
+DUNGEON_API int dungeon_search_set_stage_weights(DungeonDestSearch* search,
+                                                 const float* weights, int count);
+DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, int vary);
+DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search);
+
+DUNGEON_API int dungeon_search_advance(
+    DungeonDestSearch* search,
+    int prev_count, const float* prev_logits, const float* prev_values,
+    int32_t* eval_count_out, int32_t* eval_game_ids_out,
+    float* eval_near_out, float* eval_far_out, float* eval_numbers_out,
+    uint8_t* eval_mask_out, float* eval_cand_out, float* eval_pair_out,
+    int32_t* eval_cell_out,
+    int32_t* done_count_out, int32_t* done_game_ids_out,
+    int32_t* done_score_out, int32_t* done_gold_out, int32_t* done_status_out,
+    int32_t* done_moves_out, int32_t* done_decisions_out,
+    uint64_t* done_seed_out, int32_t* done_stage_out,
+    int32_t* done_total_gold_out, int32_t* done_init_playout_score_out,
+    int32_t* dec_count_out, int32_t* dec_game_ids_out,
+    float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
+    uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
+    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out);
+
+DUNGEON_API int64_t dungeon_search_total_net_evals(DungeonDestSearch* search);
+DUNGEON_API int64_t dungeon_search_total_decisions(DungeonDestSearch* search);
+DUNGEON_API int32_t dungeon_search_game_max_nodes(DungeonDestSearch* search, int game_idx);
 
 #ifdef __cplusplus
 }

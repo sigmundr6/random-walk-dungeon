@@ -2,6 +2,7 @@
 
 #include "agent/BatchEnv.h"
 #include "agent/DestEnv.h"
+#include "agent/DestSearch.h"
 #include "agent/ExactSolver.h"
 #include "agent/GreedyPlayer.h"
 #include "agent/Observation.h"
@@ -35,6 +36,18 @@ struct DungeonDestEnv {
 
     DungeonDestEnv(int numEnvs, int numThreads, const std::vector<EvalEpisodeSpec>& specs)
         : impl(numEnvs, numThreads, specs) {}
+};
+
+struct DungeonDestSearch {
+    DestSearch impl;
+
+    DungeonDestSearch(int numGames, int numThreads, const DestSearchConfig& cfg,
+                      const std::vector<float>& weights)
+        : impl(numGames, numThreads, cfg, weights) {}
+
+    DungeonDestSearch(int numGames, int numThreads, const DestSearchConfig& cfg,
+                      const std::vector<EvalEpisodeSpec>& specs)
+        : impl(numGames, numThreads, cfg, specs) {}
 };
 
 namespace {
@@ -487,6 +500,202 @@ DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, f
         setError(e.what());
         return -1;
     }
+}
+
+namespace {
+
+DestSearchConfig convertSearchOptions(const DungeonSearchOptions* opts) {
+    DestSearchConfig cfg;
+    if (!opts) return cfg;
+    cfg.sims = opts->sims;
+    cfg.topM = opts->top_m;
+    if (opts->leaf_mode == 0) {
+        cfg.leafMode = DestLeafMode::Value;
+    } else if (opts->leaf_mode == 1) {
+        cfg.leafMode = DestLeafMode::Playout;
+    } else {
+        throw std::invalid_argument("leaf_mode must be 0 (value) or 1 (playout)");
+    }
+    if (opts->backup_mode == 0) {
+        cfg.backupMode = DestBackupMode::Mean;
+    } else if (opts->backup_mode == 1) {
+        cfg.backupMode = DestBackupMode::Max;
+    } else {
+        throw std::invalid_argument("backup_mode must be 0 (mean) or 1 (max)");
+    }
+    cfg.gumbelScale = opts->gumbel_scale;
+    cfg.maxVisitInit = opts->max_visit_init;
+    cfg.valueScale = opts->value_scale;
+    cfg.maxNodes = opts->max_nodes;
+    cfg.seed = opts->seed;
+    cfg.varyConditions = (opts->vary_conditions != 0);
+    return cfg;
+}
+
+}  // namespace
+
+DUNGEON_API DungeonDestSearch* dungeon_search_create_train(
+    int num_games, int num_threads, const DungeonSearchOptions* opts,
+    const float* stage_weights, int num_weights) {
+    clearError();
+    try {
+        std::vector<float> weights;
+        if (stage_weights && num_weights > 0) {
+            weights.assign(stage_weights, stage_weights + num_weights);
+        } else if (stage_weights && num_weights <= 0) {
+            setError("num_weights must be positive when stage_weights is provided");
+            return nullptr;
+        }
+        return new DungeonDestSearch(num_games, num_threads, convertSearchOptions(opts), weights);
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return nullptr;
+    }
+}
+
+DUNGEON_API DungeonDestSearch* dungeon_search_create_eval(
+    int num_games, int num_threads, const DungeonSearchOptions* opts,
+    const int32_t* stages, const uint64_t* seeds) {
+    clearError();
+    try {
+        if (num_games <= 0 || !stages || !seeds) {
+            setError("Invalid arguments to dungeon_search_create_eval");
+            return nullptr;
+        }
+        std::vector<EvalEpisodeSpec> specs(static_cast<std::size_t>(num_games));
+        for (int i = 0; i < num_games; ++i) {
+            specs[static_cast<std::size_t>(i)] = EvalEpisodeSpec{stages[i], seeds[i]};
+        }
+        return new DungeonDestSearch(num_games, num_threads, convertSearchOptions(opts), specs);
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return nullptr;
+    }
+}
+
+DUNGEON_API void dungeon_search_destroy(DungeonDestSearch* search) { delete search; }
+
+DUNGEON_API int dungeon_search_set_stage_weights(DungeonDestSearch* search,
+                                                 const float* weights, int count) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setStageWeights(weights, count);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, int vary) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setVaryConditions(vary != 0);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.reset();
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_advance(
+    DungeonDestSearch* search,
+    int prev_count, const float* prev_logits, const float* prev_values,
+    int32_t* eval_count_out, int32_t* eval_game_ids_out,
+    float* eval_near_out, float* eval_far_out, float* eval_numbers_out,
+    uint8_t* eval_mask_out, float* eval_cand_out, float* eval_pair_out,
+    int32_t* eval_cell_out,
+    int32_t* done_count_out, int32_t* done_game_ids_out,
+    int32_t* done_score_out, int32_t* done_gold_out, int32_t* done_status_out,
+    int32_t* done_moves_out, int32_t* done_decisions_out,
+    uint64_t* done_seed_out, int32_t* done_stage_out,
+    int32_t* done_total_gold_out, int32_t* done_init_playout_score_out,
+    int32_t* dec_count_out, int32_t* dec_game_ids_out,
+    float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
+    uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
+    int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        DestSearchBuffers b;
+        b.evalCount = eval_count_out;
+        b.evalGameIds = eval_game_ids_out;
+        b.evalNear = eval_near_out;
+        b.evalFar = eval_far_out;
+        b.evalNumbers = eval_numbers_out;
+        b.evalMask = eval_mask_out;
+        b.evalCand = eval_cand_out;
+        b.evalPair = eval_pair_out;
+        b.evalCell = eval_cell_out;
+        b.doneCount = done_count_out;
+        b.doneGameIds = done_game_ids_out;
+        b.doneScore = done_score_out;
+        b.doneGold = done_gold_out;
+        b.doneStatus = done_status_out;
+        b.doneMoves = done_moves_out;
+        b.doneDecisions = done_decisions_out;
+        b.doneSeed = done_seed_out;
+        b.doneStage = done_stage_out;
+        b.doneTotalGold = done_total_gold_out;
+        b.doneInitialPlayoutScore = done_init_playout_score_out;
+        b.decCount = dec_count_out;
+        b.decGameIds = dec_game_ids_out;
+        b.decNear = dec_near_out;
+        b.decFar = dec_far_out;
+        b.decNumbers = dec_numbers_out;
+        b.decMask = dec_mask_out;
+        b.decCand = dec_cand_out;
+        b.decPair = dec_pair_out;
+        b.decCell = dec_cell_out;
+        b.decPolicy = dec_policy_out;
+        b.decAction = dec_action_out;
+        search->impl.advance(prev_count, prev_logits, prev_values, b);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int64_t dungeon_search_total_net_evals(DungeonDestSearch* search) {
+    if (!search) return -1;
+    return search->impl.totalNetEvals();
+}
+
+DUNGEON_API int64_t dungeon_search_total_decisions(DungeonDestSearch* search) {
+    if (!search) return -1;
+    return search->impl.totalDecisions();
+}
+
+DUNGEON_API int32_t dungeon_search_game_max_nodes(DungeonDestSearch* search, int game_idx) {
+    if (!search || game_idx < 0 || game_idx >= search->impl.numGames()) return -1;
+    return static_cast<int32_t>(search->impl.gameMaxNodeCount(game_idx));
 }
 
 }  // extern "C"
