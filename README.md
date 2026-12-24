@@ -233,6 +233,48 @@ With the mask the network beats the greedy player on full, tight and huge. The l
 (9.6 points, standard error 5.7) is within the noise. The time limits of tight now fall inside the
 training range; loose, deadly and huge remain outside it.
 
+#### Results after a third round with the safe mask and the greedy teacher
+
+The second network continued for 45 million steps with `--vary-conditions --safe-mask
+--teacher-frac 0.031 --teacher-coef 0.1 --teacher-until 0.6`. Same 1000 levels per stage,
+evaluated with `--safe-mask`. Every level ends in an escape.
+
+| Stage | Network | Greedy player | Difference (standard error) | Network / greedy |
+| --- | ---: | ---: | ---: | ---: |
+| tiny (7x7) | 15.1 | 15.1 | +0.0 (0.0) | 100% |
+| small (12x12) | 49.1 | 48.8 | +0.3 (0.2) | 101% |
+| medium (20x16) | 102.2 | 99.2 | +3.0 (0.4) | 103% |
+| large (40x28) | 279.5 | 256.8 | +22.7 (1.6) | 109% |
+| full (80x55) | 639.8 | 548.7 | +91.1 (3.6) | 117% |
+| tight (half the time) | 346.4 | 293.0 | +53.4 (1.7) | 118% |
+| loose (1.6 times the time) | 869.1 | 811.0 | +58.1 (6.3) | 107% |
+| deadly (more monsters and hazards) | 532.1 | 517.2 | +14.8 (5.1) | 103% |
+| huge (120x80) | 966.7 | 833.5 | +133.3 (6.0) | 116% |
+
+On tiny levels the network reaches 99.5% of the best possible score. It has to be used with
+`--safe-mask`: without it, it escapes only 20% of full levels, because it was never trained to
+stay safe on its own.
+
+#### Destination choice (separate experiment)
+
+A separate experiment lets the network pick a destination (exit, gold tile, or potion tile)
+instead of a single move, while the engine walks the fastest verified safe route:
+
+```
+# Tests
+C:/Users/Hector/ml-env/Scripts/python.exe learn/test_dest.py
+
+# Train DestNet starting from a move-by-move checkpoint
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train_dest.py --name dest_run --total-steps 5000000 --vary-conditions --eval-at-start
+
+# Resume a destination-choice run
+C:/Users/Hector/ml-env/Scripts/python.exe learn/train_dest.py --name dest_run --resume --total-steps 10000000
+
+# Evaluate a DestNet checkpoint or the destination-level greedy policy
+C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_dest.py runs/dest_run/best.pt --levels 1000
+C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_dest.py --policy greedy --levels 1000
+```
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator

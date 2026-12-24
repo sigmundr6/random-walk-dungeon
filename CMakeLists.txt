@@ -37,7 +37,8 @@ add_library(dungeon_agent STATIC
   src/agent/GreedyPlayer.cpp
   src/agent/SafeMoves.cpp
   src/agent/Observation.cpp
-  src/agent/BatchEnv.cpp)
+  src/agent/BatchEnv.cpp
+  src/agent/DestEnv.cpp)
 target_include_directories(dungeon_agent PUBLIC src)
 target_link_libraries(dungeon_agent PUBLIC dungeon_core)
 set_warnings(dungeon_agent)
@@ -89,6 +90,11 @@ add_executable(env_tests tests/EnvTests.cpp)
 target_link_libraries(env_tests PRIVATE dungeon_agent)
 set_warnings(env_tests)
 add_test(NAME env_tests COMMAND env_tests)
+
+add_executable(dest_tests tests/DestTests.cpp)
+target_link_libraries(dest_tests PRIVATE dungeon_agent)
+set_warnings(dest_tests)
+add_test(NAME dest_tests COMMAND dest_tests)
 
 add_executable(dungeon_tiny_benchmark src/tools/TinyBenchmark.cpp)
 target_link_libraries(dungeon_tiny_benchmark PRIVATE dungeon_agent)

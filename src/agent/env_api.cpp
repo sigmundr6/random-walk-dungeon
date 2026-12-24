@@ -1,6 +1,7 @@
 #include "agent/env_api.h"
 
 #include "agent/BatchEnv.h"
+#include "agent/DestEnv.h"
 #include "agent/ExactSolver.h"
 #include "agent/GreedyPlayer.h"
 #include "agent/Observation.h"
@@ -22,6 +23,17 @@ struct DungeonBatchEnv {
         : impl(numEnvs, numThreads, seed, weights) {}
 
     DungeonBatchEnv(int numEnvs, int numThreads, const std::vector<EvalEpisodeSpec>& specs)
+        : impl(numEnvs, numThreads, specs) {}
+};
+
+struct DungeonDestEnv {
+    DestEnv impl;
+
+    DungeonDestEnv(int numEnvs, int numThreads, std::uint64_t seed,
+                   const std::vector<float>& weights)
+        : impl(numEnvs, numThreads, seed, weights) {}
+
+    DungeonDestEnv(int numEnvs, int numThreads, const std::vector<EvalEpisodeSpec>& specs)
         : impl(numEnvs, numThreads, specs) {}
 };
 
@@ -341,6 +353,140 @@ DUNGEON_API int dungeon_optimal_scores_batch(int count, const int32_t* stages,
                                              const uint64_t* seeds, int num_threads,
                                              int32_t* out_scores) {
     return runScoreBatch(count, stages, seeds, num_threads, out_scores, runOptimalOnLevel);
+}
+
+DUNGEON_API int dungeon_dest_slots(void) { return kDestSlots; }
+DUNGEON_API int dungeon_dest_features(void) { return kDestFeatures; }
+
+DUNGEON_API const char* dungeon_dest_feature_name(int idx) {
+    if (idx < 0 || idx >= kDestFeatures) return nullptr;
+    return kDestFeatureNames[static_cast<std::size_t>(idx)];
+}
+
+DUNGEON_API DungeonDestEnv* dungeon_dest_create_train(int num_envs, int num_threads, uint64_t seed,
+                                                      const float* stage_weights, int num_weights) {
+    clearError();
+    try {
+        std::vector<float> weights;
+        if (stage_weights && num_weights > 0) {
+            weights.assign(stage_weights, stage_weights + num_weights);
+        } else if (stage_weights && num_weights <= 0) {
+            setError("num_weights must be positive when stage_weights is provided");
+            return nullptr;
+        }
+        return new DungeonDestEnv(num_envs, num_threads, seed, weights);
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return nullptr;
+    }
+}
+
+DUNGEON_API DungeonDestEnv* dungeon_dest_create_eval(int num_envs, int num_threads,
+                                                     const int32_t* stages, const uint64_t* seeds) {
+    clearError();
+    try {
+        if (num_envs <= 0 || !stages || !seeds) {
+            setError("Invalid arguments to dungeon_dest_create_eval");
+            return nullptr;
+        }
+        std::vector<EvalEpisodeSpec> specs(static_cast<std::size_t>(num_envs));
+        for (int i = 0; i < num_envs; ++i) {
+            specs[static_cast<std::size_t>(i)] = EvalEpisodeSpec{stages[i], seeds[i]};
+        }
+        return new DungeonDestEnv(num_envs, num_threads, specs);
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return nullptr;
+    }
+}
+
+DUNGEON_API void dungeon_dest_destroy(DungeonDestEnv* env) { delete env; }
+
+DUNGEON_API int dungeon_dest_set_stage_weights(DungeonDestEnv* env, const float* weights,
+                                               int count) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.setStageWeights(weights, count);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.setVaryConditions(vary != 0);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_dest_reset(DungeonDestEnv* env, float* near_out, float* far_out,
+                                   float* numbers_out, uint8_t* mask_out, float* cand_out,
+                                   float* pair_out, int32_t* cell_out) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.reset(near_out, far_out, numbers_out, mask_out, cand_out, pair_out, cell_out);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, float* near_out,
+                                  float* far_out, float* numbers_out, uint8_t* mask_out,
+                                  float* cand_out, float* pair_out, int32_t* cell_out,
+                                  float* reward_out, uint8_t* done_out, int32_t* score_out,
+                                  int32_t* gold_out, int32_t* status_out, int32_t* moves_out,
+                                  int32_t* decisions_out, uint64_t* seed_out, int32_t* stage_out,
+                                  int32_t* total_gold_out) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        DestStepBuffers buffers;
+        buffers.nearOut = near_out;
+        buffers.farOut = far_out;
+        buffers.numbersOut = numbers_out;
+        buffers.maskOut = mask_out;
+        buffers.candOut = cand_out;
+        buffers.pairOut = pair_out;
+        buffers.cellOut = cell_out;
+        buffers.rewards = reward_out;
+        buffers.dones = done_out;
+        buffers.infoScore = score_out;
+        buffers.infoGold = gold_out;
+        buffers.infoStatus = status_out;
+        buffers.infoMoves = moves_out;
+        buffers.infoDecisions = decisions_out;
+        buffers.infoSeed = seed_out;
+        buffers.infoStage = stage_out;
+        buffers.infoTotalGold = total_gold_out;
+        env->impl.step(actions, buffers);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
 }
 
 }  // extern "C"

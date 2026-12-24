@@ -1,0 +1,247 @@
+#pragma once
+
+#include "agent/BatchEnv.h"
+#include "agent/Observation.h"
+#include "agent/SafeMoves.h"
+#include "agent/Stages.h"
+#include "sim/Level.h"
+
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+inline constexpr int kDestSlots = 33;
+inline constexpr int kDestMaxGoldFirst = 16;
+inline constexpr int kDestFeatures = 18;
+inline constexpr std::size_t kDestCandElements =
+    static_cast<std::size_t>(kDestSlots) * kDestFeatures;
+inline constexpr std::size_t kDestPairElements =
+    static_cast<std::size_t>(kDestSlots) * kDestSlots;
+inline constexpr std::size_t kDestCellElements =
+    static_cast<std::size_t>(kDestSlots) * 2;
+
+inline constexpr std::array<const char*, kDestFeatures> kDestFeatureNames = {
+    "valid",
+    "is_exit",
+    "is_greedy",
+    "tile_gold",
+    "tile_healing_frac",
+    "gold_gained_on_route",
+    "health_change_on_route",
+    "health_after_frac",
+    "travel_time",
+    "travel_time_frac",
+    "time_left_after",
+    "time_to_exit_after",
+    "exit_slack_after",
+    "gold_per_time",
+    "dx",
+    "dy",
+    "nearby_gold_10",
+    "nearby_gold_25",
+};
+
+struct DestStepBuffers {
+    float* nearOut = nullptr;          // [N, 19, 25, 25]
+    float* farOut = nullptr;           // [N, 9, 33, 33]
+    float* numbersOut = nullptr;       // [N, 11]
+    std::uint8_t* maskOut = nullptr;   // [N, 33]
+    float* candOut = nullptr;          // [N, 33, 18]
+    float* pairOut = nullptr;          // [N, 33, 33]
+    std::int32_t* cellOut = nullptr;   // [N, 33, 2]
+    float* rewards = nullptr;          // [N]
+    std::uint8_t* dones = nullptr;     // [N]
+
+    // Optional finished-episode info arrays (length N; may be null).
+    std::int32_t* infoScore = nullptr;
+    std::int32_t* infoGold = nullptr;
+    std::int32_t* infoStatus = nullptr;
+    std::int32_t* infoMoves = nullptr;
+    std::int32_t* infoDecisions = nullptr;
+    std::uint64_t* infoSeed = nullptr;
+    std::int32_t* infoStage = nullptr;
+    std::int32_t* infoTotalGold = nullptr;
+};
+
+class DestEnv {
+public:
+    static constexpr std::uint64_t kMinTrainSeed = 1'000'000ULL;
+
+    // Training mode: fresh seeds >= 1,000,000 from per-env streams.
+    DestEnv(int numEnvs, int numThreads, std::uint64_t seed,
+            const std::vector<float>& stageWeights);
+
+    // Evaluation mode: each env plays its fixed (stage, seed) level once.
+    DestEnv(int numEnvs, int numThreads, const std::vector<EvalEpisodeSpec>& evalSpecs);
+
+    ~DestEnv();
+
+    DestEnv(const DestEnv&) = delete;
+    DestEnv& operator=(const DestEnv&) = delete;
+
+    int numEnvs() const { return numEnvs_; }
+    int numThreads() const { return numThreads_; }
+    bool isEval() const { return evalMode_; }
+
+    void setStageWeights(const float* weights, int count);
+    void setVaryConditions(bool vary);
+
+    void reset(float* nearOut, float* farOut, float* numbersOut, std::uint8_t* maskOut,
+               float* candOut, float* pairOut, std::int32_t* cellOut);
+    void step(const std::int32_t* actions, const DestStepBuffers& out);
+
+    // Read-only accessors for testing/inspection.
+    const Level& envLevel(int envIdx) const { return envs_[static_cast<std::size_t>(envIdx)].level; }
+    const State& envState(int envIdx) const { return envs_[static_cast<std::size_t>(envIdx)].state; }
+    const LevelCache& envCache(int envIdx) const {
+        return envs_[static_cast<std::size_t>(envIdx)].cache;
+    }
+    std::int32_t envSlotTile(int envIdx, int slot) const {
+        return envs_[static_cast<std::size_t>(envIdx)].slotTile[static_cast<std::size_t>(slot)];
+    }
+    const std::vector<Direction>& envSlotRoute(int envIdx, int slot) const {
+        return envs_[static_cast<std::size_t>(envIdx)].routes[static_cast<std::size_t>(slot)];
+    }
+
+private:
+    struct EpisodeInfo {
+        std::int32_t score = 0;
+        std::int32_t gold = 0;
+        std::int32_t status = 0;
+        std::int32_t moves = 0;
+        std::int32_t decisions = 0;
+        std::uint64_t seed = 0;
+        std::int32_t stage = 0;
+        std::int32_t totalGold = 0;
+    };
+
+    struct SafeLabel {
+        std::int32_t time = 0;
+        int health = 0;
+        std::int32_t tile = 0;
+        std::int32_t parent = -1;
+        std::uint8_t move = 0;
+    };
+
+    struct SafeQueueEntry {
+        std::int32_t time = 0;
+        int health = 0;
+        std::int32_t id = 0;
+    };
+
+    struct CandidateItem {
+        std::int32_t idx = 0;
+        int gold = 0;
+        int time = 0;
+        double ratio = 0.0;
+    };
+
+    struct SlotSummary {
+        bool valid = false;
+        std::int32_t tile = -1;
+        int afterGold = 0;
+        int afterHealth = 0;
+        int afterTimeLeft = 0;
+        std::int32_t afterDistToExit = kUnreachableTime;
+    };
+
+    struct SafeTileState {
+        std::uint32_t stamp = 0;
+        int bestHealth = 0;
+        std::int32_t arrivalTime = -1;
+        std::int32_t arrivalLabel = -1;
+    };
+
+    struct EnvSlot {
+        std::uint64_t rngState = 0;
+        std::int32_t stage = 0;
+        std::uint64_t levelSeed = 0;
+        std::int32_t moves = 0;
+        std::int32_t decisions = 0;
+        bool evalFinished = false;
+        EpisodeInfo lastInfo;
+
+        Level level{Dungeon(1, 1)};
+        State state;
+        LevelCache cache;
+        SafeMoveCache safeCache;
+        ObservationBuilder obsBuilder;
+
+        // Cached candidate routes and validity for the current decision.
+        std::array<std::uint8_t, kDestSlots> validMask{};
+        std::array<std::int32_t, kDestSlots> slotTile{};
+        std::array<std::vector<Direction>, kDestSlots> routes{};
+        std::array<SlotSummary, kDestSlots> summaries{};
+
+        // Reusable scratch for conservative safe search (matches SafeRoute.cpp tie-breaking).
+        std::vector<SafeTileState> safeTiles;
+        std::uint32_t safeCurStamp = 0;
+        std::vector<SafeLabel> safeLabels;
+        std::vector<SafeQueueEntry> safeHeap;
+        std::array<std::vector<SafeQueueEntry>, 64> safeBuckets;
+        std::vector<std::int32_t> visitedTiles;
+        std::vector<std::uint8_t> visitedByte;
+        std::vector<std::int32_t> revMinTime;
+        std::vector<std::int32_t> revMinTimeHp;
+        std::vector<std::int32_t> revMinHp;
+        std::vector<std::int32_t> revMinHpDist;
+        std::vector<CandidateItem> goldCands;
+        std::vector<CandidateItem> restCands;
+        std::vector<Direction> scratchRoute;
+        State scratchState;
+
+        // Reusable scratch for per-candidate Dijkstra (pair matrix + nearby gold).
+        std::vector<std::int32_t> dijkDist;
+        std::vector<std::uint32_t> dijkStamp;
+        std::uint32_t dijkCurStamp = 0;
+        std::array<std::vector<std::int32_t>, 64> dijkBuckets;
+        std::vector<std::int32_t> slotOfTile;
+        std::vector<std::uint32_t> slotStamp;
+        std::uint32_t slotCurStamp = 0;
+    };
+
+    std::uint64_t nextSeed(EnvSlot& slot);
+    std::int32_t sampleStage(EnvSlot& slot, const std::vector<double>& cdf);
+    void startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t levelSeed);
+    void runSafeSearch(EnvSlot& slot, int maxTime);
+    void computeReverseSafeEscape(EnvSlot& slot);
+    void reconstructSafeRoute(const EnvSlot& slot, std::int32_t labelId,
+                              std::vector<Direction>& out) const;
+    bool replayRoute(const EnvSlot& slot, const std::vector<Direction>& route, State& out) const;
+    bool fastHasSafeEscape(EnvSlot& slot, const State& after) const;
+    void buildAndWriteCandidates(EnvSlot& slot, std::uint8_t* maskOut, float* candOut,
+                                 float* pairOut, std::int32_t* cellOut);
+    void writeEvalFinished(EnvSlot& slot, float* nearOut, float* farOut, float* numbersOut,
+                           std::uint8_t* maskOut, float* candOut, float* pairOut,
+                           std::int32_t* cellOut);
+    void writeInfo(const EpisodeInfo& info, int envIdx, const DestStepBuffers& out) const;
+    void parallelFor(const std::function<void(int)>& fn) const;
+    void workerLoop();
+
+    int numEnvs_ = 0;
+    int numThreads_ = 1;
+    bool evalMode_ = false;
+    bool hasReset_ = false;
+    bool varyConditions_ = false;
+
+    std::vector<double> stageCdf_;
+    std::vector<EvalEpisodeSpec> evalSpecs_;
+    std::vector<EnvSlot> envs_;
+
+    // Persistent thread pool (numThreads_ - 1 worker threads; calling thread runs too).
+    std::vector<std::thread> workers_;
+    mutable std::mutex poolMutex_;
+    mutable std::condition_variable workCv_;
+    mutable std::condition_variable doneCv_;
+    mutable std::function<void(int)> currentTask_;
+    mutable std::atomic<int> nextIndex_{0};
+    mutable std::uint64_t jobGeneration_ = 0;
+    mutable int activeWorkers_ = 0;
+    bool stopPool_ = false;
+};

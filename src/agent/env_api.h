@@ -17,6 +17,7 @@ extern "C" {
 #endif
 
 typedef struct DungeonBatchEnv DungeonBatchEnv;
+typedef struct DungeonDestEnv DungeonDestEnv;
 
 DUNGEON_API int dungeon_near_size(void);
 DUNGEON_API int dungeon_near_channels(void);
@@ -67,6 +68,32 @@ DUNGEON_API int dungeon_greedy_scores_batch(int count, const int32_t* stages,
 DUNGEON_API int dungeon_optimal_scores_batch(int count, const int32_t* stages,
                                              const uint64_t* seeds, int num_threads,
                                              int32_t* out_scores);
+
+DUNGEON_API int dungeon_dest_slots(void);
+DUNGEON_API int dungeon_dest_features(void);
+DUNGEON_API const char* dungeon_dest_feature_name(int idx);
+
+DUNGEON_API DungeonDestEnv* dungeon_dest_create_train(int num_envs, int num_threads, uint64_t seed,
+                                                      const float* stage_weights, int num_weights);
+DUNGEON_API DungeonDestEnv* dungeon_dest_create_eval(int num_envs, int num_threads,
+                                                     const int32_t* stages, const uint64_t* seeds);
+DUNGEON_API void dungeon_dest_destroy(DungeonDestEnv* env);
+
+DUNGEON_API int dungeon_dest_set_stage_weights(DungeonDestEnv* env, const float* weights,
+                                               int count);
+DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary);
+
+DUNGEON_API int dungeon_dest_reset(DungeonDestEnv* env, float* near_out, float* far_out,
+                                   float* numbers_out, uint8_t* mask_out, float* cand_out,
+                                   float* pair_out, int32_t* cell_out);
+
+DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, float* near_out,
+                                  float* far_out, float* numbers_out, uint8_t* mask_out,
+                                  float* cand_out, float* pair_out, int32_t* cell_out,
+                                  float* reward_out, uint8_t* done_out, int32_t* score_out,
+                                  int32_t* gold_out, int32_t* status_out, int32_t* moves_out,
+                                  int32_t* decisions_out, uint64_t* seed_out, int32_t* stage_out,
+                                  int32_t* total_gold_out);
 
 #ifdef __cplusplus
 }
