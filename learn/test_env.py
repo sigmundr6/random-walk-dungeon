@@ -297,6 +297,22 @@ def bench(stage: str, n: int = 512, steps: int = 200, warmup: int = 20) -> float
     return sps
 
 
+def test_shop_stage_baselines() -> None:
+    from dungeon_env import greedy_score, optimal_score
+
+    for seed in range(20):
+        assert greedy_score("shop_full", seed) == greedy_score("full", seed), (
+            f"seed {seed}: greedy_score(shop_full) != greedy_score(full)"
+        )
+        assert greedy_score("shop_tiny", seed) == greedy_score("tiny", seed), (
+            f"seed {seed}: greedy_score(shop_tiny) != greedy_score(tiny)"
+        )
+        assert optimal_score("shop_tiny", seed) >= optimal_score("tiny", seed), (
+            f"seed {seed}: optimal_score(shop_tiny) < optimal_score(tiny)"
+        )
+    print("  [ok] greedy_score and optimal_score on shop stages")
+
+
 def main() -> None:
     test_env_lib_override()
     test_metadata()
@@ -305,6 +321,7 @@ def main() -> None:
     test_scorers()
     test_safe_mask()
     test_teacher()
+    test_shop_stage_baselines()
     bench("tiny", n=512, steps=200)
     bench("full", n=512, steps=200)
     bench_safe_mask("full", n=512, steps=60, warmup=10, num_threads=4)

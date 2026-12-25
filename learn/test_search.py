@@ -237,12 +237,49 @@ def test_playout_guarantee_real_checkpoint() -> None:
     )
 
 
+def test_shop_search_and_info() -> None:
+    cfg = SearchConfig(sims=8, top_m=8, leaf="value", backup="mean", gumbel_scale=0.0, seed=13)
+    with DestSearch.eval(["shop_small", "shop_medium"], [5, 6], config=cfg, num_threads=2) as s:
+        s.reset()
+        done_seen = 0
+        prev_c = 0
+        prev_l = None
+        prev_v = None
+        for _ in range(500):
+            eval_c, done_c, _ = s.advance(prev_c, prev_l, prev_v)
+            if done_c > 0:
+                for r in range(done_c):
+                    assert int(s.done_status[r]) == 1
+                    assert int(s.done_final_health[r]) > 0
+                    assert int(s.done_damage_taken[r]) >= 0
+                    assert int(s.done_gold_spent[r]) >= 0
+                    assert int(s.done_guarded_gold[r]) >= 0
+                    done_seen += 1
+            if eval_c > 0:
+                # Favor shop slots (25..32) to exercise purchases in search.
+                cand = s.eval_cand[:eval_c]
+                is_shop = cand[:, :, 18]
+                is_greedy = cand[:, :, 2]
+                prev_l = (is_shop * 4.0 + is_greedy * 2.0).astype(np.float32)
+                prev_v = np.zeros((eval_c,), dtype=np.float32)
+                prev_c = eval_c
+            else:
+                prev_c = 0
+                prev_l = None
+                prev_v = None
+            if done_seen == 2:
+                break
+        assert done_seen == 2
+    print("  [ok] shop search and done_* info fields")
+
+
 def main() -> int:
     print("Running test_search.py...")
     test_shapes_and_dtypes()
     test_training_mode_outputs()
     test_sims0_matches_evaluate_dest()
     test_playout_guarantee_real_checkpoint()
+    test_shop_search_and_info()
     print("ALL PYTHON SEARCH TESTS PASSED")
     return 0
 

@@ -680,10 +680,13 @@ def build_log_fieldnames() -> list[str]:
     return fields
 
 
-def build_eval_fieldnames() -> list[str]:
+def build_eval_fieldnames(stages: Sequence[str] = BASE_STAGE_NAMES) -> list[str]:
     fields = ["step", "iter", "wall_sec", "mean_ratio_sum"]
-    for s in BASE_STAGE_NAMES:
-        fields.extend([f"{s}_score", f"{s}_greedy", f"{s}_ratio", f"{s}_esc", f"{s}_opt_share"])
+    for s in stages:
+        cols = [f"{s}_score", f"{s}_greedy", f"{s}_ratio", f"{s}_esc", f"{s}_opt_share"]
+        if s.startswith("shop_"):
+            cols.append(f"{s}_buy")
+        fields.extend(cols)
     return fields
 
 
@@ -773,7 +776,7 @@ def run_quick_eval(
     }
     parts = [f"[eval step={step:,}] mean_ratio={mean_ratio:.3f}"]
     by_stage = {r["stage"]: r for r in results}
-    for s in BASE_STAGE_NAMES:
+    for s in stages:
         if s in by_stage:
             r = by_stage[s]
             row[f"{s}_score"] = f"{r['mean_score']:.2f}"
@@ -782,8 +785,13 @@ def run_quick_eval(
             row[f"{s}_esc"] = f"{r['escape_rate']:.4f}"
             row[f"{s}_opt_share"] = _fmt_float(r["opt_share"], ".4f")
             opt_txt = f" opt={r['opt_share']*100:.1f}%" if r["opt_share"] is not None else ""
+            buy_txt = ""
+            if s.startswith("shop_") and "time_units" in r:
+                buy = float(r["time_units"]) + float(r["health_units"])
+                row[f"{s}_buy"] = f"{buy:.2f}"
+                buy_txt = f" buy={buy:.2f}"
             parts.append(
-                f"{s}:{r['mean_score']:.1f}/{r['greedy_mean']:.1f}({r['ratio_sum']:.2f}){opt_txt}"
+                f"{s}:{r['mean_score']:.1f}/{r['greedy_mean']:.1f}({r['ratio_sum']:.2f}){opt_txt}{buy_txt}"
             )
     eval_writer.writerow(row)
     eval_file.flush()

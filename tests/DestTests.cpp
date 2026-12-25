@@ -584,44 +584,6 @@ void testInvalidSlotLeavesBatchUntouched() {
     std::cout << "[ok] testInvalidSlotLeavesBatchUntouched\n";
 }
 
-void benchmarkFull() {
-    const std::vector<float> weights{0.0f, 0.0f, 0.0f, 0.0f, 1.0f};  // full
-    const int n = 256;
-    const int steps = 40;
-    DestEnv env(n, 8, 999, weights);
-    DestBuffers buf(n);
-    env.reset(buf.near.data(), buf.far.data(), buf.nums.data(), buf.mask.data(), buf.cand.data(),
-              buf.pair.data(), buf.cell.data());
-
-    std::vector<std::int32_t> actions(static_cast<std::size_t>(n), 0);
-    // Warmup
-    for (int s = 0; s < 3; ++s) {
-        for (int i = 0; i < n; ++i) {
-            const float* slot1 = buf.cand.data() + static_cast<std::size_t>(i) * kDestCandElements +
-                                 kDestFeatures;
-            actions[static_cast<std::size_t>(i)] =
-                (buf.mask[static_cast<std::size_t>(i) * kDestSlots + 1] && slot1[2] > 0.5f) ? 1 : 0;
-        }
-        env.step(actions.data(), buf.stepView());
-    }
-
-    const auto t0 = std::chrono::steady_clock::now();
-    for (int s = 0; s < steps; ++s) {
-        for (int i = 0; i < n; ++i) {
-            const float* slot1 = buf.cand.data() + static_cast<std::size_t>(i) * kDestCandElements +
-                                 kDestFeatures;
-            actions[static_cast<std::size_t>(i)] =
-                (buf.mask[static_cast<std::size_t>(i) * kDestSlots + 1] && slot1[2] > 0.5f) ? 1 : 0;
-        }
-        env.step(actions.data(), buf.stepView());
-    }
-    const auto t1 = std::chrono::steady_clock::now();
-    const double secs = std::chrono::duration<double>(t1 - t0).count();
-    const double dps = static_cast<double>(n * steps) / secs;
-    std::cout << "[bench] full N=" << n << " threads=8: " << dps << " decisions/s ("
-              << (secs * 1e6 / static_cast<double>(n * steps)) << " us/decision)\n";
-}
-
 }  // namespace
 
 void testOverMaxHealthSafeRoutes() {
@@ -670,7 +632,7 @@ void testOverMaxHealthSafeRoutes() {
         slot.safeCache.resetEpisode();
         slot.obsBuilder.prepare(slot.cache);
         slot.dijkDist.assign(slot.cache.tileCount, kUnreachableTime);
-        slot.slotOfTile.assign(slot.cache.tileCount, -1);
+        slot.slotHeadOfTile.assign(slot.cache.tileCount, -1);
         std::array<std::uint8_t, kDestSlots> mask{};
         std::array<float, kDestCandElements> cand{};
         std::array<float, kDestPairElements> pair{};
@@ -814,13 +776,379 @@ void testOverMaxHealthSafeRoutes() {
               << " routes)\n";
 }
 
+void benchmarkLargeAndFull() {
+    constexpr int kN = 256;
+    constexpr int kWarmup = 10;
+    constexpr int kSteps = 100;
+    for (const Stage st : {Stage::Large, Stage::Full}) {
+        std::vector<float> weights(kStageCount, 0.0f);
+        weights[static_cast<std::size_t>(st)] = 1.0f;
+        DestEnv env(kN, 8, 999, weights);
+        DestBuffers buf(kN);
+        env.reset(buf.near.data(), buf.far.data(), buf.nums.data(), buf.mask.data(),
+                  buf.cand.data(), buf.pair.data(), buf.cell.data());
+
+        std::mt19937 rng(42);
+        std::vector<std::int32_t> actions(kN, 0);
+        auto pickActions = [&]() {
+            for (int i = 0; i < kN; ++i) {
+                const std::uint8_t* m = buf.mask.data() + static_cast<std::size_t>(i) * kDestSlots;
+                int cnt = 0;
+                int choices[kDestSlots];
+                for (int s = 0; s < kDestSlots; ++s) {
+                    if (m[s]) choices[cnt++] = s;
+                }
+                actions[static_cast<std::size_t>(i)] = cnt > 0 ? choices[rng() % cnt] : 0;
+            }
+        };
+
+        for (int s = 0; s < kWarmup; ++s) {
+            pickActions();
+            env.step(actions.data(), buf.stepView());
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int s = 0; s < kSteps; ++s) {
+            pickActions();
+            env.step(actions.data(), buf.stepView());
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        const double sec = std::chrono::duration<double>(t1 - t0).count();
+        const double decisions = static_cast<double>(kN) * kSteps;
+        std::cout << "[bench] " << stageName(static_cast<int>(st))
+                  << " N=" << kN << " threads=8: " << (decisions / sec) << " decisions/s ("
+                  << (sec * 1e6 / decisions) << " us/decision)\n";
+    }
+}
+
+void testShopPurchasesManualReplayAndSafety() {
+    std::mt19937 rng(20260401);
+    const Stage shopStages[] = {Stage::ShopTiny, Stage::ShopSmall, Stage::ShopMedium,
+                                Stage::ShopLarge, Stage::ShopFull};
+    int totalShopsChosen = 0;
+    int totalEscapes = 0;
+    int totalGames = 0;
+    int standingOnShopSeen = 0;
+
+    for (int g = 0; g < 200; ++g) {
+        const Stage st = shopStages[g % 5];
+        const std::uint64_t seed = 700 + static_cast<std::uint64_t>(g);
+        std::vector<EvalEpisodeSpec> specs{{static_cast<int>(st), seed}};
+        DestEnv env(1, 1, specs);
+
+        std::vector<float> near(kNearElements), far(kFarElements), nums(kNumberFeatures);
+        std::vector<std::uint8_t> mask(kDestSlots);
+        std::vector<float> cand(kDestCandElements), pair(kDestPairElements);
+        std::vector<std::int32_t> cell(kDestCellElements);
+        std::vector<float> rew(1);
+        std::vector<std::uint8_t> done(1);
+        std::int32_t iScore = 0, iGold = 0, iStatus = 0, iMoves = 0, iDecs = 0, iStage = 0,
+                     iTotalGold = 0, iTimeB = 0, iHealthB = 0, iSpent = 0, iDmg = 0, iEndHp = 0,
+                     iGrdGold = 0;
+        std::uint64_t iSeed = 0;
+
+        DestStepBuffers b;
+        b.nearOut = near.data();
+        b.farOut = far.data();
+        b.numbersOut = nums.data();
+        b.maskOut = mask.data();
+        b.candOut = cand.data();
+        b.pairOut = pair.data();
+        b.cellOut = cell.data();
+        b.rewards = rew.data();
+        b.dones = done.data();
+        b.infoScore = &iScore;
+        b.infoGold = &iGold;
+        b.infoStatus = &iStatus;
+        b.infoMoves = &iMoves;
+        b.infoDecisions = &iDecs;
+        b.infoSeed = &iSeed;
+        b.infoStage = &iStage;
+        b.infoTotalGold = &iTotalGold;
+        b.infoTimeUnitsBought = &iTimeB;
+        b.infoHealthUnitsBought = &iHealthB;
+        b.infoGoldSpent = &iSpent;
+        b.infoDamageTaken = &iDmg;
+        b.infoFinalHealth = &iEndHp;
+        b.infoGuardedGold = &iGrdGold;
+
+        env.reset(near.data(), far.data(), nums.data(), mask.data(), cand.data(), pair.data(),
+                  cell.data());
+
+        const Level level = env.envLevel(0);
+        State manual = level.initialState();
+        std::int32_t manualDmg = 0;
+        std::int32_t manualSpent = 0;
+        std::int32_t manualTimeB = 0;
+        std::int32_t manualHealthB = 0;
+
+        for (int dec = 0; dec < 1000; ++dec) {
+            check(env.envState(0) == manual, "manual state matches env state before decision");
+            bool checkedGreedySample = false;
+
+            std::vector<int> validShopSlots;
+            std::vector<int> allValid;
+            for (int s = 0; s < kDestSlots; ++s) {
+                if (!mask[static_cast<std::size_t>(s)]) continue;
+                allValid.push_back(s);
+                const std::int8_t item = env.envSlotItem(0, s);
+                const float* f = cand.data() + static_cast<std::size_t>(s) * kDestFeatures;
+                if (item >= 0) {
+                    check(s >= kDestSlots - kDestMaxShops && s >= 2,
+                          "shop slot index in [25, 32] (never 0 or 1)");
+                    checkNear(f[18], 1.0f, "shop slot is_shop=1");
+                    validShopSlots.push_back(s);
+
+                    // Verify every valid shop slot by hand with Level::step + Level::buy.
+                    const auto route = env.envSlotRoute(0, s);
+                    State walk = manual;
+                    for (const Direction d : route) {
+                        check(level.step(walk, d), "shop route step legal");
+                    }
+                    check(walk.status == Status::Exploring, "shop walk arrives exploring");
+                    const int shopIdx = level.shopAt(walk.position);
+                    check(shopIdx >= 0, "shop route ends at a shop");
+                    const ShopItem sItem = static_cast<ShopItem>(item);
+                    check(level.canBuy(walk, sItem), "canBuy true at arrival");
+                    const int price = level.nextPrice(walk, shopIdx, sItem);
+                    State afterBuy = walk;
+                    check(level.buy(afterBuy, sItem), "buy succeeds");
+
+                    if (route.empty()) {
+                        ++standingOnShopSeen;
+                        check(manual.position == walk.position, "empty route means standing on shop");
+                        checkNear(f[8], 0.0f, "standing on shop travel_time=0");
+                    }
+                    const int travelTime = manual.timeLeft - walk.timeLeft;
+                    check(travelTime >= 0, "shop travel_time non-negative");
+                    checkNear(f[8], squashTime(travelTime), "shop travel_time matches walk");
+                    const float invMaxHp = 1.0f / static_cast<float>(level.maxHealth());
+                    checkNear(f[6], static_cast<float>(walk.health - manual.health) * invMaxHp,
+                              "shop health_change_on_route walk-only");
+                    checkNear(f[7], static_cast<float>(afterBuy.health) * invMaxHp,
+                              "shop health_after_frac post-buy");
+                    checkNear(f[10], squashTime(afterBuy.timeLeft),
+                              "shop time_left_after post-buy");
+                    const float gScale = kGoldSquashScale;
+                    const float walkG = static_cast<float>(std::max(0, walk.gold - manual.gold));
+                    checkNear(f[5], walkG / (walkG + gScale), "shop gold_gained walk-only");
+                    checkNear(f[19], static_cast<float>(price) / (price + gScale),
+                              "shop price matches");
+                    checkNear(f[20], static_cast<float>(price) / static_cast<float>(walk.gold),
+                              "shop price_of_gold_carried matches");
+                    checkNear(f[21], squashTime(afterBuy.timeLeft - walk.timeLeft),
+                              "shop time_bought matches");
+                    checkNear(f[22], static_cast<float>(afterBuy.health - walk.health) * invMaxHp,
+                              "shop health_bought_frac matches");
+                    const int stock = level.shops()[static_cast<std::size_t>(shopIdx)]
+                                          .offers[static_cast<std::size_t>(item)]
+                                          .stock;
+                    const int boughtAfter =
+                        afterBuy.purchases[static_cast<std::size_t>(shopIdx) * kShopItems +
+                                           static_cast<std::size_t>(item)];
+                    checkNear(f[23], static_cast<float>(stock - boughtAfter) / 8.0f,
+                              "shop units_left_after matches");
+
+                    // After ANY chosen purchase (and for a sample of unchosen shop slots), verify
+                    // safe escape. (Every candidate already passed fastHasSafeEscape.)
+                    State esc = afterBuy;
+                    if (!checkedGreedySample || (validShopSlots.size() == 1)) {
+                        GreedyPlayer gp;
+                        int escSteps = 0;
+                        while (esc.status == Status::Exploring && escSteps < 5000) {
+                            if (!level.step(esc, gp.nextMove(level, esc))) break;
+                            ++escSteps;
+                        }
+                        check(esc.status == Status::Escaped,
+                              "after purchase greedy escapes alive (game " + std::to_string(g) + ")");
+                        checkedGreedySample = true;
+                    } else {
+                        check(fastestSafeRouteFrom(level, afterBuy).has_value(),
+                              "after purchase safe escape route exists (game " + std::to_string(g) + ")");
+                    }
+                } else {
+                    checkNear(f[18], 0.0f, "non-shop is_shop=0");
+                    checkNear(f[19], 0.0f, "non-shop price=0");
+                    checkNear(f[20], 0.0f, "non-shop price_of_gold_carried=0");
+                    checkNear(f[21], 0.0f, "non-shop time_bought=0");
+                    checkNear(f[22], 0.0f, "non-shop health_bought_frac=0");
+                    checkNear(f[23], 0.0f, "non-shop units_left_after=0");
+                }
+            }
+
+            // Pick a shop slot with 60% probability when available, else random valid slot.
+            int chosen = 0;
+            if (!validShopSlots.empty() && (rng() % 10) < 6) {
+                chosen = validShopSlots[rng() % validShopSlots.size()];
+                ++totalShopsChosen;
+            } else {
+                chosen = allValid[rng() % allValid.size()];
+            }
+
+            const State before = manual;
+            const auto route = env.envSlotRoute(0, chosen);
+            const std::int8_t item = env.envSlotItem(0, chosen);
+            for (const Direction d : route) {
+                const int prevHp = manual.health;
+                check(level.step(manual, d), "chosen route step legal");
+                if (manual.health < prevHp) manualDmg += (prevHp - manual.health);
+                if (manual.status != Status::Exploring) break;
+            }
+            if (item >= 0 && manual.status == Status::Exploring) {
+                const int shopIdx = level.shopAt(manual.position);
+                const int price = level.nextPrice(manual, shopIdx, static_cast<ShopItem>(item));
+                check(level.buy(manual, static_cast<ShopItem>(item)), "chosen buy succeeds");
+                manualSpent += price;
+                if (item == 0) ++manualTimeB;
+                else ++manualHealthB;
+
+                // After EVERY chosen purchase, GreedyPlayer must escape alive.
+                State esc = manual;
+                GreedyPlayer gp;
+                int escSteps = 0;
+                while (esc.status == Status::Exploring && escSteps < 5000) {
+                    if (!level.step(esc, gp.nextMove(level, esc))) break;
+                    ++escSteps;
+                }
+                check(esc.status == Status::Escaped,
+                      "after chosen purchase greedy escapes alive (game " + std::to_string(g) + ")");
+            }
+            const float expectedRew = static_cast<float>(reward(before, manual));
+
+            env.step(&chosen, b);
+            checkNear(rew[0], expectedRew, "step reward matches manual value(after)-value(before)");
+
+            if (done[0]) {
+                ++totalGames;
+                if (manual.status == Status::Escaped) ++totalEscapes;
+                check(iStatus == static_cast<std::int32_t>(manual.status), "status matches");
+                check(iScore == score(manual), "score matches");
+                check(iTimeB == manualTimeB, "timeUnitsBought matches");
+                check(iHealthB == manualHealthB, "healthUnitsBought matches");
+                check(iSpent == manualSpent, "goldSpent matches");
+                check(iDmg == manualDmg, "damageTaken matches");
+                check(iEndHp == manual.health, "finalHealth matches");
+                std::int32_t manualGrd = 0;
+                const Dungeon& dn = level.dungeon();
+                for (int y = 0; y < dn.height(); ++y) {
+                    for (int x = 0; x < dn.width(); ++x) {
+                        const Position p{x, y};
+                        if (!dn.isWalkable(p)) continue;
+                        const std::size_t idx = level.index(p);
+                        const TileContents& tc = level.contents(p);
+                        if (manual.visited[idx] && tc.gold > 0 &&
+                            (tc.encounter < 0 || tc.environment < 0)) {
+                            manualGrd += tc.gold;
+                        }
+                    }
+                }
+                check(iGrdGold == manualGrd, "guardedGold matches");
+                break;
+            }
+        }
+    }
+    check(totalGames == 200, "all 200 shop games finished");
+    check(totalEscapes == 200, "100% escapes across 200 random shop games");
+    check(totalShopsChosen > 0, "at least one shop purchase was chosen");
+    check(standingOnShopSeen > 0, "standing-on-shop empty route was exercised");
+    std::cout << "[ok] testShopPurchasesManualReplayAndSafety (games=" << totalGames
+              << ", escapes=" << totalEscapes << ", shopsChosen=" << totalShopsChosen
+              << ", standingOnShop=" << standingOnShopSeen << ")\n";
+}
+
+void testPairMatrixSharedTileAndStandingOnShop() {
+    Dungeon d(5, 1);
+    for (int x = 0; x < 5; ++x) d.set({x, 0}, Tile::Floor);
+    d.setSpawn({0, 0});
+    Level level(std::move(d));
+    level.setExit({4, 0});
+    level.setMaxHealth(10);
+    level.setTimeLimit(50);
+    level.setTravelTime({0, 0}, Direction::Right, 2);
+    level.setTravelTime({1, 0}, Direction::Right, 3);
+    level.setTravelTime({2, 0}, Direction::Right, 4);
+    level.setTravelTime({3, 0}, Direction::Right, 1);
+    level.setTravelTime({1, 0}, Direction::Left, 5);
+    level.setTravelTime({2, 0}, Direction::Left, 2);
+    level.setTravelTime({3, 0}, Direction::Left, 3);
+    Shop shop;
+    shop.position = {1, 0};
+    shop.offers[0] = ShopOffer{5, 2, 1, 2};
+    shop.offers[1] = ShopOffer{4, 3, 1, 2};
+    level.addShop(shop);
+    level.setContents({2, 0}, TileContents{0, 0, 10});
+    level.setContents({3, 0}, TileContents{0, 0, 8});
+
+    DestSlot slot;
+    slot.level = level;
+    slot.cache.build(level);
+    slot.safeCache.resetEpisode();
+    slot.obsBuilder.prepare(slot.cache);
+    slot.slotHeadOfTile.assign(slot.cache.tileCount, -1);
+
+    // Check both before stepping onto the shop AND while standing directly on the shop!
+    for (int mode = 0; mode < 2; ++mode) {
+        State s = level.initialState();
+        s.gold = 20;
+        if (mode == 1) {
+            check(level.step(s, Direction::Right), "step onto shop");
+        }
+        std::array<std::uint8_t, kDestSlots> mask{};
+        std::array<float, kDestCandElements> cand{};
+        std::array<float, kDestPairElements> pair{};
+        std::array<std::int32_t, kDestCellElements> cell{};
+        slot.buildCandidates(s, mask.data(), cand.data(), pair.data(), cell.data());
+
+        // Ensure both Time and Health slots share the shop tile!
+        int shopTileSlots = 0;
+        const std::int32_t shopTile = static_cast<std::int32_t>(level.index({1, 0}));
+        for (int i = 0; i < kDestSlots; ++i) {
+            if (mask[static_cast<std::size_t>(i)] && slot.slotTile[static_cast<std::size_t>(i)] == shopTile) {
+                ++shopTileSlots;
+            }
+        }
+        check(shopTileSlots == 2, "two shop slots share the shop tile");
+
+        // Compare entire pair matrix against brute-force refDijkstra.
+        std::vector<std::vector<std::int64_t>> dists(kDestSlots);
+        for (int i = 0; i < kDestSlots; ++i) {
+            if (mask[static_cast<std::size_t>(i)]) {
+                dists[static_cast<std::size_t>(i)] =
+                    refDijkstra(level, slot.slotTile[static_cast<std::size_t>(i)]);
+            }
+        }
+        for (int i = 0; i < kDestSlots; ++i) {
+            for (int j = 0; j < kDestSlots; ++j) {
+                const float got = pair[static_cast<std::size_t>(i) * kDestSlots + static_cast<std::size_t>(j)];
+                float expected = 1.0f;
+                if (mask[static_cast<std::size_t>(i)] && mask[static_cast<std::size_t>(j)]) {
+                    if (i == j || slot.slotTile[static_cast<std::size_t>(i)] == slot.slotTile[static_cast<std::size_t>(j)]) {
+                        expected = 0.0f;
+                    } else {
+                        const std::int64_t dd =
+                            dists[static_cast<std::size_t>(i)][static_cast<std::size_t>(slot.slotTile[static_cast<std::size_t>(j)])];
+                        expected = dd < (std::numeric_limits<std::int64_t>::max() / 8)
+                                       ? squashTime(static_cast<int>(dd))
+                                       : 1.0f;
+                    }
+                }
+                checkNear(got, expected,
+                          "pair[" + std::to_string(i) + "," + std::to_string(j) + "] mode=" +
+                              std::to_string(mode));
+            }
+        }
+    }
+    std::cout << "[ok] testPairMatrixSharedTileAndStandingOnShop\n";
+}
+
 int main() {
     testGreedyEquivalence();
     testRandomValidChoices();
     testDeterminismAndNoRepeatSeeds();
     testInvalidSlotLeavesBatchUntouched();
     testOverMaxHealthSafeRoutes();
-    benchmarkFull();
+    testShopPurchasesManualReplayAndSafety();
+    testPairMatrixSharedTileAndStandingOnShop();
+    benchmarkLargeAndFull();
     if (failures == 0) {
         std::cout << "All DestEnv tests passed.\n";
         return 0;

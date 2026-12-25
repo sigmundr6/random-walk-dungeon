@@ -35,19 +35,20 @@ struct DestSearchConfig {
     std::int32_t maxNodes = 65536;    // Hard node cap per game tree
     std::uint64_t seed = 1;           // RNG seed (training seeds and Gumbel noise)
     bool varyConditions = false;      // Training mode varied conditions
+    double shopFraction = 0.0;        // Training mode probability of enabling shops per episode
 };
 
 struct DestSearchBuffers {
     // Compact evaluation batch (capacity >= numGames rows).
     std::int32_t* evalCount = nullptr;
     std::int32_t* evalGameIds = nullptr;
-    float* evalNear = nullptr;         // [numGames, 19, 25, 25]
-    float* evalFar = nullptr;          // [numGames, 9, 33, 33]
-    float* evalNumbers = nullptr;      // [numGames, 11]
-    std::uint8_t* evalMask = nullptr;  // [numGames, 33]
-    float* evalCand = nullptr;         // [numGames, 33, 18]
-    float* evalPair = nullptr;         // [numGames, 33, 33]
-    std::int32_t* evalCell = nullptr;  // [numGames, 33, 2]
+    float* evalNear = nullptr;         // [numGames, kNearChannels, kNearSize, kNearSize]
+    float* evalFar = nullptr;          // [numGames, kFarChannels, kFarSize, kFarSize]
+    float* evalNumbers = nullptr;      // [numGames, kNumberFeatures]
+    std::uint8_t* evalMask = nullptr;  // [numGames, kDestSlots]
+    float* evalCand = nullptr;         // [numGames, kDestSlots, kDestFeatures]
+    float* evalPair = nullptr;         // [numGames, kDestSlots, kDestSlots]
+    std::int32_t* evalCell = nullptr;  // [numGames, kDestSlots, 2]
 
     // Compact finished-episode batch (capacity >= numGames rows; optional).
     std::int32_t* doneCount = nullptr;
@@ -61,18 +62,24 @@ struct DestSearchBuffers {
     std::int32_t* doneStage = nullptr;
     std::int32_t* doneTotalGold = nullptr;
     std::int32_t* doneInitialPlayoutScore = nullptr;
+    std::int32_t* doneTimeUnitsBought = nullptr;
+    std::int32_t* doneHealthUnitsBought = nullptr;
+    std::int32_t* doneGoldSpent = nullptr;
+    std::int32_t* doneDamageTaken = nullptr;
+    std::int32_t* doneFinalHealth = nullptr;
+    std::int32_t* doneGuardedGold = nullptr;
 
     // Compact finished-decision batch for training mode (capacity >= numGames rows; optional).
     std::int32_t* decCount = nullptr;
     std::int32_t* decGameIds = nullptr;
-    float* decNear = nullptr;          // [numGames, 19, 25, 25]
-    float* decFar = nullptr;           // [numGames, 9, 33, 33]
-    float* decNumbers = nullptr;       // [numGames, 11]
-    std::uint8_t* decMask = nullptr;   // [numGames, 33]
-    float* decCand = nullptr;          // [numGames, 33, 18]
-    float* decPair = nullptr;          // [numGames, 33, 33]
-    std::int32_t* decCell = nullptr;   // [numGames, 33, 2]
-    float* decPolicy = nullptr;        // [numGames, 33]
+    float* decNear = nullptr;          // [numGames, kNearChannels, kNearSize, kNearSize]
+    float* decFar = nullptr;           // [numGames, kFarChannels, kFarSize, kFarSize]
+    float* decNumbers = nullptr;       // [numGames, kNumberFeatures]
+    std::uint8_t* decMask = nullptr;   // [numGames, kDestSlots]
+    float* decCand = nullptr;          // [numGames, kDestSlots, kDestFeatures]
+    float* decPair = nullptr;          // [numGames, kDestSlots, kDestSlots]
+    std::int32_t* decCell = nullptr;   // [numGames, kDestSlots, 2]
+    float* decPolicy = nullptr;        // [numGames, kDestSlots]
     std::int32_t* decAction = nullptr; // [numGames]
     std::int32_t* decGold = nullptr;   // [numGames]
     float* decScale = nullptr;         // [numGames]
@@ -102,6 +109,7 @@ public:
 
     void setStageWeights(const float* weights, int count);
     void setVaryConditions(bool vary);
+    void setShopFraction(double fraction);
 
     void reset();
 
@@ -125,6 +133,7 @@ public:
     const State& gameRootState(int gameIdx) const;
     const std::uint8_t* gameRootValidMask(int gameIdx) const;
     std::vector<Direction> gameRootRoute(int gameIdx, int slot) const;
+    std::int8_t gameRootSlotItem(int gameIdx, int slot) const;
     const LevelCache& gameCache(int gameIdx) const;
 
 private:
@@ -147,7 +156,14 @@ private:
         std::int32_t stage = 0;
         std::int32_t totalGold = 0;
         std::int32_t initialPlayoutScore = 0;
+        std::int32_t timeUnitsBought = 0;
+        std::int32_t healthUnitsBought = 0;
+        std::int32_t goldSpent = 0;
+        std::int32_t damageTaken = 0;
+        std::int32_t finalHealth = 0;
+        std::int32_t guardedGold = 0;
         bool varyConditions = false;
+        double shopFraction = 0.0;
     };
 
     struct TreeNode {
@@ -162,6 +178,7 @@ private:
 
         std::uint8_t validCount = 0;
         std::array<std::uint8_t, kDestSlots> validMask{};
+        std::array<std::int8_t, kDestSlots> slotItem{};
         std::array<float, kDestSlots> logits{};
 
         // Packed routes stored inside GameState::routeBytes.
@@ -180,6 +197,7 @@ private:
         std::array<std::int32_t, kDestSlots> bestSlotScore{};
 
         TreeNode() {
+            slotItem.fill(-1);
             childIdx.fill(-1);
         }
     };
@@ -196,9 +214,11 @@ private:
         std::uint64_t levelSeed = 0;
         float rewardScale = 1.0f;
         bool episodeVaryConditions = false;
+        double episodeShopFraction = 0.0;
 
         std::int32_t moves = 0;
         std::int32_t decisions = 0;
+        std::int32_t damageTaken = 0;
         std::int32_t initialPlayoutScore = 0;
         bool initialPlayoutDone = false;
         bool evalFinished = false;
@@ -222,6 +242,7 @@ private:
         std::int32_t evalNodeIdx = -1;
         State scratchPlayoutState;
         std::array<std::uint8_t, kDestSlots> scratchMask{};
+        std::array<std::int8_t, kDestSlots> scratchSlotItem{};
         std::array<float, kDestSlots> scratchLogits{};
         std::array<std::uint32_t, kDestSlots> scratchRouteOffset{};
         std::array<std::uint16_t, kDestSlots> scratchRouteLen{};
@@ -270,7 +291,8 @@ private:
     void storeCandidates(GameState& g, TreeNode& node);
     void storeScratchCandidates(GameState& g);
     void replayNodeEdge(GameState& g, std::int32_t nodeIdx, std::int32_t slot,
-                        State& outAfter, std::int32_t& outEdgeReward, float& outScaledReward) const;
+                        State& outAfter, std::int32_t& outEdgeReward, float& outScaledReward,
+                        std::int32_t* damageTaken = nullptr) const;
     void replayScratchEdge(GameState& g, std::int32_t slot, State& outAfter) const;
 
     void computeCompletedQAndSigma(const GameState& g, const TreeNode& node,

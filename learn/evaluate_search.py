@@ -22,7 +22,7 @@ from evaluate import (
     print_table,
     write_csv,
 )
-from evaluate_dest import build_dest_model_from_checkpoint
+from evaluate_dest import build_dest_model_from_checkpoint, write_per_level_csv
 from ppo import load_checkpoint
 
 
@@ -45,6 +45,7 @@ def evaluate_search_stage(
     max_nodes: int = 65536,
     seed: int = 1,
     single_levels: int = 5,
+    per_level_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     seeds_all = [seed_start + i for i in range(levels)]
     stages_all = [stage] * levels
@@ -98,6 +99,12 @@ def evaluate_search_stage(
     total_golds = res["total_golds"]
     statuses = res["statuses"]
     moves = res["moves"]
+    time_units = res["time_units_bought"]
+    health_units = res["health_units_bought"]
+    gold_spent = res["gold_spent"]
+    damage_taken = res["damage_taken"]
+    final_health = res["final_health"]
+    guarded_gold = res["guarded_gold"]
     total_decisions = int(res["total_decisions"])
     total_net_evals = int(res["total_net_evals"])
 
@@ -105,12 +112,29 @@ def evaluate_search_stage(
         np.int64
     )
     optimal: np.ndarray | None = None
-    if stage == "tiny":
+    if stage in ("tiny", "shop_tiny"):
         opt_raw = dungeon_env.optimal_scores_batch(
             stages_all, seeds_all, num_threads=num_threads
         ).astype(np.int64)
         if np.all(opt_raw >= 0):
             optimal = opt_raw
+
+    if per_level_out is not None:
+        for i in range(levels):
+            per_level_out.append(
+                {
+                    "stage": stage,
+                    "seed": int(seeds_all[i]),
+                    "score": int(scores[i]),
+                    "greedy": int(greedy[i]),
+                    "time_units": int(time_units[i]),
+                    "health_units": int(health_units[i]),
+                    "gold_spent": int(gold_spent[i]),
+                    "damage_taken": int(damage_taken[i]),
+                    "final_health": int(final_health[i]),
+                    "guarded_gold": int(guarded_gold[i]),
+                }
+            )
 
     diff = (scores - greedy).astype(np.float64)
     diff_se = float(diff.std(ddof=1) / math.sqrt(levels)) if levels > 1 else 0.0
@@ -152,6 +176,13 @@ def evaluate_search_stage(
         "diff_mean": float(diff.mean()),
         "diff_se": diff_se,
         "mean_moves": float(moves.mean()),
+        "time_units": float(time_units.mean()),
+        "health_units": float(health_units.mean()),
+        "gold_spent": float(gold_spent.mean()),
+        "damage_taken": float(damage_taken.mean()),
+        "final_health": float(final_health.mean()),
+        "guarded_gold": float(guarded_gold.mean()),
+        "bought_share": float(np.mean((time_units + health_units) > 0)),
         "eval_sec": eval_sec,
         "safe_mask": True,
         "sims": int(sims),
@@ -192,6 +223,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--channels-last", action="store_true", help="Use channels_last memory format")
     p.add_argument("--max-nodes", type=int, default=65536, help="Max nodes per tree")
     p.add_argument("--csv", type=str, default=None, help="Optional CSV output path")
+    p.add_argument(
+        "--per-level-csv",
+        type=str,
+        default=None,
+        help="Optional per-level CSV output path (stage, seed, score, greedy, shop/survival stats)",
+    )
     return p.parse_args(argv)
 
 
@@ -211,6 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     results: list[dict[str, Any]] = []
+    per_level_rows: list[dict[str, Any]] | None = [] if args.per_level_csv else None
     for stage in args.stages:
         r = evaluate_search_stage(
             model=model,
@@ -227,15 +265,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             use_bf16=not args.no_bf16,
             channels_last=args.channels_last,
             max_nodes=args.max_nodes,
+            per_level_out=per_level_rows,
         )
         results.append(r)
 
     print_table(results)
     print(
         "\nSearch timing:\n"
-        f"{'stage':<7} {'decs':>7} {'evals/dec':>10} {'ms/dec':>9} {'ms/dec(1)':>10}"
+        f"{'stage':<11} {'decs':>7} {'evals/dec':>10} {'ms/dec':>9} {'ms/dec(1)':>10}"
     )
-    print("-" * 48)
+    print("-" * 52)
     for r in results:
         single_s = (
             f"{r['ms_per_decision_single']:.2f}"
@@ -243,12 +282,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             else "-"
         )
         print(
-            f"{r['stage']:<7} {r['decisions']:>7d} {r['net_evals_per_decision']:>10.2f} "
+            f"{r['stage']:<11} {r['decisions']:>7d} {r['net_evals_per_decision']:>10.2f} "
             f"{r['ms_per_decision']:>9.3f} {single_s:>10}"
         )
     if args.csv:
         write_csv(results, args.csv)
         print(f"Wrote CSV to {args.csv}")
+    if args.per_level_csv and per_level_rows is not None:
+        write_per_level_csv(per_level_rows, args.per_level_csv)
+        print(f"Wrote per-level CSV to {args.per_level_csv}")
     return 0
 
 

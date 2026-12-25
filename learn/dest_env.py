@@ -67,6 +67,9 @@ def _bind_dest_api(lib: ctypes.CDLL) -> None:
     lib.dungeon_dest_set_vary_conditions.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.dungeon_dest_set_vary_conditions.restype = ctypes.c_int
 
+    lib.dungeon_dest_set_shop_fraction.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.dungeon_dest_set_shop_fraction.restype = ctypes.c_int
+
     lib.dungeon_dest_reset.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_float),
@@ -97,6 +100,12 @@ def _bind_dest_api(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_int32),
     ]
@@ -137,6 +146,12 @@ class DestEnv:
         self.info_seed = np.zeros((num_envs,), dtype=np.uint64)
         self.info_stage = np.zeros((num_envs,), dtype=np.int32)
         self.info_total_gold = np.zeros((num_envs,), dtype=np.int32)
+        self.info_time_units_bought = np.zeros((num_envs,), dtype=np.int32)
+        self.info_health_units_bought = np.zeros((num_envs,), dtype=np.int32)
+        self.info_gold_spent = np.zeros((num_envs,), dtype=np.int32)
+        self.info_damage_taken = np.zeros((num_envs,), dtype=np.int32)
+        self.info_final_health = np.zeros((num_envs,), dtype=np.int32)
+        self.info_guarded_gold = np.zeros((num_envs,), dtype=np.int32)
 
         self._actions_buf = np.zeros((num_envs,), dtype=np.int32)
 
@@ -200,6 +215,11 @@ class DestEnv:
         if _LIB.dungeon_dest_set_vary_conditions(self._handle, int(vary)) != 0:
             raise RuntimeError(_last_error())
 
+    def set_shop_fraction(self, fraction: float) -> None:
+        """Enable shops on each future training episode with probability ``fraction``."""
+        if _LIB.dungeon_dest_set_shop_fraction(self._handle, float(fraction)) != 0:
+            raise RuntimeError(_last_error())
+
     def reset(
         self,
     ) -> tuple[
@@ -249,6 +269,12 @@ class DestEnv:
             self.info_seed.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
             self.info_stage.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             self.info_total_gold.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_time_units_bought.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_health_units_bought.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_gold_spent.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_damage_taken.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_final_health.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.info_guarded_gold.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         if rc != 0:
             raise RuntimeError(_last_error())

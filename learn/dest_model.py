@@ -357,6 +357,86 @@ class DestNet(nn.Module):
             "cand_feature_names": list(self.cand_feature_names),
         }
 
+    def grow_from(self, source: dict[str, Any]) -> dict[str, list[str]]:
+        """Load weights from a DestNet checkpoint with fewer/reordered channels or candidate features.
+
+        Grows ``self.base`` using ``DungeonNet.grow_from`` (matching input channels by name) and
+        gives newly added candidate features zero columns in ``token_fc1.weight`` while preserving
+        the near_vec, far_vec, and inside-flag columns verbatim.
+        """
+        raw_sd = source["model"] if ("model" in source and isinstance(source["model"], dict)) else source
+        src_sd: dict[str, torch.Tensor] = {
+            (k[10:] if k.startswith("_orig_mod.") else k): v for k, v in raw_sd.items()
+        }
+        model_cfg = source.get("model_config") or {}
+        base_cfg = model_cfg.get("base_config") or {}
+
+        old_base_sd = {k[5:]: v for k, v in src_sd.items() if k.startswith("base.")}
+        old_near = source.get("near_channel_names") or base_cfg.get("near_channel_names")
+        old_far = source.get("far_channel_names") or base_cfg.get("far_channel_names")
+        old_num = source.get("number_names") or base_cfg.get("number_names")
+        old_act = source.get("action_names") or base_cfg.get("action_names")
+        base_report = self.base.grow_from(
+            old_base_sd,
+            near_channel_names=old_near,
+            far_channel_names=old_far,
+            number_names=old_num,
+            action_names=old_act,
+        )
+
+        old_cand = source.get("cand_feature_names") or model_cfg.get("cand_feature_names")
+        if old_cand is None:
+            raise ValueError("Source cand_feature_names are required to grow DestNet")
+        old_cand = list(old_cand)
+        old_cand_dim = len(old_cand)
+        new_cand_dim = self.num_cand_features
+        tail_dim = self.base.near_width + self.base.far_width + 2
+
+        src_fc1 = src_sd["token_fc1.weight"]
+        if src_fc1.shape[1] != old_cand_dim + tail_dim:
+            raise ValueError(
+                f"token_fc1.weight input dim mismatch: got {src_fc1.shape[1]}, "
+                f"expected {old_cand_dim} + {tail_dim}"
+            )
+        new_cand_idx = {n: i for i, n in enumerate(self.cand_feature_names)}
+        missing_cand = [n for n in old_cand if n not in new_cand_idx]
+        if missing_cand:
+            raise ValueError(f"Old cand_feature_names missing from target model: {missing_cand}")
+
+        dst_sd = self.state_dict()
+        dst_non_base = {k for k in dst_sd if not k.startswith("base.")}
+        src_non_base = {k for k in src_sd if not k.startswith("base.")}
+        missing_keys = dst_non_base - src_non_base
+        extra_keys = src_non_base - dst_non_base
+        if missing_keys or extra_keys:
+            raise ValueError(
+                f"DestNet state dict key mismatch: missing={sorted(missing_keys)}, "
+                f"extra={sorted(extra_keys)}"
+            )
+
+        with torch.no_grad():
+            for key in dst_non_base:
+                dst_param = dst_sd[key]
+                src_tensor = src_sd[key].to(device=dst_param.device, dtype=dst_param.dtype)
+                if key == "token_fc1.weight":
+                    new_w = torch.zeros_like(dst_param)
+                    for oi, name in enumerate(old_cand):
+                        new_w[:, new_cand_idx[name]] = src_tensor[:, oi]
+                    new_w[:, new_cand_dim:] = src_tensor[:, old_cand_dim:]
+                    dst_param.copy_(new_w)
+                else:
+                    if src_tensor.shape != dst_param.shape:
+                        raise ValueError(
+                            f"Shape mismatch for {key}: src={tuple(src_tensor.shape)} "
+                            f"vs dst={tuple(dst_param.shape)}"
+                        )
+                    dst_param.copy_(src_tensor)
+
+        return {
+            **base_report,
+            "added_cand": [n for n in self.cand_feature_names if n not in old_cand],
+        }
+
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "DestNet":
         return cls(**config)

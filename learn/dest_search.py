@@ -71,6 +71,9 @@ def _bind_search_api(lib: ctypes.CDLL) -> None:
     lib.dungeon_search_set_vary_conditions.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.dungeon_search_set_vary_conditions.restype = ctypes.c_int
 
+    lib.dungeon_search_set_shop_fraction.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.dungeon_search_set_shop_fraction.restype = ctypes.c_int
+
     lib.dungeon_search_reset.argtypes = [ctypes.c_void_p]
     lib.dungeon_search_reset.restype = ctypes.c_int
 
@@ -112,6 +115,12 @@ def _bind_search_api(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_int32),
         ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
     ]
     lib.dungeon_search_advance.restype = ctypes.c_int
 
@@ -192,6 +201,12 @@ class DestSearch:
         self.done_stage = np.zeros((num_games,), dtype=np.int32)
         self.done_total_gold = np.zeros((num_games,), dtype=np.int32)
         self.done_init_playout_score = np.zeros((num_games,), dtype=np.int32)
+        self.done_time_units_bought = np.zeros((num_games,), dtype=np.int32)
+        self.done_health_units_bought = np.zeros((num_games,), dtype=np.int32)
+        self.done_gold_spent = np.zeros((num_games,), dtype=np.int32)
+        self.done_damage_taken = np.zeros((num_games,), dtype=np.int32)
+        self.done_final_health = np.zeros((num_games,), dtype=np.int32)
+        self.done_guarded_gold = np.zeros((num_games,), dtype=np.int32)
 
         if is_train:
             self._dec_count = np.zeros((1,), dtype=np.int32)
@@ -285,6 +300,10 @@ class DestSearch:
         if _LIB.dungeon_search_set_vary_conditions(self._handle, int(bool(vary))) != 0:
             raise RuntimeError(_last_error())
 
+    def set_shop_fraction(self, fraction: float) -> None:
+        if _LIB.dungeon_search_set_shop_fraction(self._handle, float(fraction)) != 0:
+            raise RuntimeError(_last_error())
+
     def reset(self) -> None:
         if _LIB.dungeon_search_reset(self._handle) != 0:
             raise RuntimeError(_last_error())
@@ -370,6 +389,12 @@ class DestSearch:
             self.done_total_gold.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             self.done_init_playout_score.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             *dec_args,
+            self.done_time_units_bought.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.done_health_units_bought.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.done_gold_spent.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.done_damage_taken.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.done_final_health.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self.done_guarded_gold.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         if rc != 0:
             raise RuntimeError(_last_error())
@@ -431,6 +456,12 @@ def run_search_eval(
     moves = np.zeros(total, dtype=np.int64)
     decisions = np.zeros(total, dtype=np.int64)
     init_playout_scores = np.zeros(total, dtype=np.int64)
+    time_units_bought = np.zeros(total, dtype=np.int64)
+    health_units_bought = np.zeros(total, dtype=np.int64)
+    gold_spent = np.zeros(total, dtype=np.int64)
+    damage_taken = np.zeros(total, dtype=np.int64)
+    final_health = np.zeros(total, dtype=np.int64)
+    guarded_gold = np.zeros(total, dtype=np.int64)
     total_net_evals = 0
     total_decisions = 0
 
@@ -459,6 +490,12 @@ def run_search_eval(
                     moves[offset + gids] = search.done_moves[:done_c]
                     decisions[offset + gids] = search.done_decisions[:done_c]
                     init_playout_scores[offset + gids] = search.done_init_playout_score[:done_c]
+                    time_units_bought[offset + gids] = search.done_time_units_bought[:done_c]
+                    health_units_bought[offset + gids] = search.done_health_units_bought[:done_c]
+                    gold_spent[offset + gids] = search.done_gold_spent[:done_c]
+                    damage_taken[offset + gids] = search.done_damage_taken[:done_c]
+                    final_health[offset + gids] = search.done_final_health[:done_c]
+                    guarded_gold[offset + gids] = search.done_guarded_gold[:done_c]
                     done_seen += done_c
 
                 if eval_c > 0:
@@ -515,6 +552,12 @@ def run_search_eval(
         "moves": moves,
         "decisions": decisions,
         "init_playout_scores": init_playout_scores,
+        "time_units_bought": time_units_bought,
+        "health_units_bought": health_units_bought,
+        "gold_spent": gold_spent,
+        "damage_taken": damage_taken,
+        "final_health": final_health,
+        "guarded_gold": guarded_gold,
         "total_net_evals": int(total_net_evals),
         "total_decisions": int(total_decisions),
     }

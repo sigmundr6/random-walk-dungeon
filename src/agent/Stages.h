@@ -5,6 +5,7 @@
 #include "world/Random.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -21,6 +22,16 @@ enum class Stage {
     Loose,
     Deadly,
     Huge,
+    // Same nine stages with shops enabled (same seed -> same dungeon + shops).
+    ShopTiny,
+    ShopSmall,
+    ShopMedium,
+    ShopLarge,
+    ShopFull,
+    ShopTight,
+    ShopLoose,
+    ShopDeadly,
+    ShopHuge,
     Count,
 };
 
@@ -61,6 +72,42 @@ inline LevelConfig makeStageConfig(Stage stage) {
             c.layout.width = 120;
             c.layout.height = 80;
             return c;
+        case Stage::ShopTiny:
+            c = makeStageConfig(Stage::Tiny);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopSmall:
+            c = makeStageConfig(Stage::Small);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopMedium:
+            c = makeStageConfig(Stage::Medium);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopLarge:
+            c = makeStageConfig(Stage::Large);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopFull:
+            c = makeStageConfig(Stage::Full);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopTight:
+            c = makeStageConfig(Stage::Tight);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopLoose:
+            c = makeStageConfig(Stage::Loose);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopDeadly:
+            c = makeStageConfig(Stage::Deadly);
+            c.shops.enabled = true;
+            return c;
+        case Stage::ShopHuge:
+            c = makeStageConfig(Stage::Huge);
+            c.shops.enabled = true;
+            return c;
         case Stage::Count: break;
     }
     throw std::invalid_argument("Invalid stage");
@@ -77,6 +124,15 @@ inline const std::array<StageInfo, kStageCount>& allStages() {
         {"loose", makeStageConfig(Stage::Loose), false},
         {"deadly", makeStageConfig(Stage::Deadly), false},
         {"huge", makeStageConfig(Stage::Huge), false},
+        {"shop_tiny", makeStageConfig(Stage::ShopTiny), false},
+        {"shop_small", makeStageConfig(Stage::ShopSmall), false},
+        {"shop_medium", makeStageConfig(Stage::ShopMedium), false},
+        {"shop_large", makeStageConfig(Stage::ShopLarge), false},
+        {"shop_full", makeStageConfig(Stage::ShopFull), false},
+        {"shop_tight", makeStageConfig(Stage::ShopTight), false},
+        {"shop_loose", makeStageConfig(Stage::ShopLoose), false},
+        {"shop_deadly", makeStageConfig(Stage::ShopDeadly), false},
+        {"shop_huge", makeStageConfig(Stage::ShopHuge), false},
     }};
     return kStages;
 }
@@ -102,6 +158,40 @@ inline LevelConfig variedConfig(LevelConfig config, std::uint64_t levelSeed) {
     config.timeSlack = uniform(2.0, 7.0);
     config.monsterChance = uniform(0.0, 0.10);
     config.hazardChance = uniform(0.03, 0.13);
+    return config;
+}
+
+// Training level config: optionally varies conditions, then with probability `shopFraction`
+// (drawn from its own Random stream so other draws are unchanged) enables shops and, when
+// `vary` is true, draws `priceScale` log-uniformly in [0.4, 2.0] and varies the amounts,
+// stock and number of shops.
+inline LevelConfig trainingConfig(int stage, std::uint64_t levelSeed, bool vary,
+                                  double shopFraction) {
+    LevelConfig config = vary ? variedConfig(stageConfig(stage), levelSeed) : stageConfig(stage);
+    if (shopFraction > 0.0) {
+        Random shopRandom(levelSeed ^ 0x94D049BB133111EBULL);
+        const double u = static_cast<double>(shopRandom.below(1'000'000)) / 1e6;
+        if (shopFraction >= 1.0 || u < shopFraction) {
+            config.shops.enabled = true;
+            if (vary) {
+                const double logMin = std::log(0.4);
+                const double logMax = std::log(2.0);
+                const double p = static_cast<double>(shopRandom.below(1'000'001)) / 1e6;
+                config.shops.priceScale = std::exp(logMin + (logMax - logMin) * p);
+                // Also vary what shops sell and how many there are, so those numbers can be
+                // tuned later without training again.
+                const auto uniform = [&](double low, double high) {
+                    return low + (high - low) *
+                                     static_cast<double>(shopRandom.below(1'000'001)) / 1e6;
+                };
+                config.shops.timeAmountFraction = uniform(0.12, 0.40);
+                config.shops.healthAmountFraction = uniform(0.20, 0.70);
+                config.shops.timeStock = 1 + static_cast<int>(shopRandom.below(3));
+                config.shops.healthStock = 1 + static_cast<int>(shopRandom.below(3));
+                config.shops.floorPerShop = 300 + static_cast<int>(shopRandom.below(601));
+            }
+        }
+    }
     return config;
 }
 

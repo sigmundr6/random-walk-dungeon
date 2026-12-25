@@ -182,6 +182,16 @@ void DestEnv::setVaryConditions(bool vary) {
     varyConditions_ = vary;
 }
 
+void DestEnv::setShopFraction(double fraction) {
+    if (evalMode_) {
+        throw std::invalid_argument("Cannot set shop fraction in evaluation mode");
+    }
+    if (!(std::isfinite(fraction) && fraction >= 0.0 && fraction <= 1.0)) {
+        throw std::invalid_argument("shopFraction must be finite and in [0, 1]");
+    }
+    shopFraction_ = fraction;
+}
+
 std::uint64_t DestEnv::nextSeed(EnvSlot& slot) {
     constexpr std::uint64_t kSpan =
         std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
@@ -199,15 +209,18 @@ std::int32_t DestEnv::sampleStage(EnvSlot& slot, const std::vector<double>& cdf)
 void DestEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t levelSeed) {
     slot.stage = stage;
     slot.levelSeed = levelSeed;
-    slot.state = slot.core.loadLevel(stage, levelSeed, varyConditions_);
+    const bool vary = !evalMode_ && varyConditions_;
+    const double shopFrac = evalMode_ ? 0.0 : shopFraction_;
+    slot.state = slot.core.loadLevel(stage, levelSeed, vary, shopFrac);
     slot.moves = 0;
     slot.decisions = 0;
+    slot.damageTaken = 0;
     slot.evalFinished = false;
 }
 
-State DestSlot::loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions) {
-    const LevelConfig& config = stageConfig(stage);
-    level = generateLevel(levelSeed, varyConditions ? variedConfig(config, levelSeed) : config);
+State DestSlot::loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions,
+                          double shopFraction) {
+    level = generateLevel(levelSeed, trainingConfig(stage, levelSeed, varyConditions, shopFraction));
     State initial = level.initialState();
     cache.build(level);
     safeCache.resetEpisode();
@@ -232,8 +245,8 @@ State DestSlot::loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool vary
         dijkStamp.assign(n, 0u);
         dijkCurStamp = 0;
     }
-    if (slotOfTile.size() < n) {
-        slotOfTile.assign(n, -1);
+    if (slotHeadOfTile.size() < n) {
+        slotHeadOfTile.assign(n, -1);
         slotStamp.assign(n, 0u);
         slotCurStamp = 0;
     }
@@ -632,6 +645,76 @@ bool DestSlot::replayRoute(const State& start, const std::vector<Direction>& rou
     return true;
 }
 
+int DestSlot::applySlot(const std::vector<Direction>& route, std::int8_t item, State& state,
+                        std::int32_t* damageTaken) const {
+    int moves = 0;
+    for (const Direction d : route) {
+        const int prevHealth = state.health;
+        if (!level.step(state, d)) break;
+        ++moves;
+        if (damageTaken && state.health < prevHealth) {
+            *damageTaken += (prevHealth - state.health);
+        }
+        if (state.status != Status::Exploring) break;
+    }
+    if (item >= 0 && state.status == Status::Exploring) {
+        level.buy(state, static_cast<ShopItem>(item));
+    }
+    return moves;
+}
+
+int DestSlot::applyPackedSlot(const std::uint8_t* routeBytes, std::size_t routeLen,
+                              std::int8_t item, State& state, std::int32_t* damageTaken) const {
+    int moves = 0;
+    for (std::size_t i = 0; i < routeLen; ++i) {
+        const int prevHealth = state.health;
+        if (!level.step(state, static_cast<Direction>(routeBytes[i]))) break;
+        ++moves;
+        if (damageTaken && state.health < prevHealth) {
+            *damageTaken += (prevHealth - state.health);
+        }
+        if (state.status != Status::Exploring) break;
+    }
+    if (item >= 0 && state.status == Status::Exploring) {
+        level.buy(state, static_cast<ShopItem>(item));
+    }
+    return moves;
+}
+
+DestEpisodeStats DestSlot::computeEpisodeStats(const State& finalState) const {
+    DestEpisodeStats stats;
+    stats.finalHealth = finalState.health;
+
+    const auto& shops = level.shops();
+    for (std::size_t s = 0; s < shops.size(); ++s) {
+        for (int itemIdx = 0; itemIdx < kShopItems; ++itemIdx) {
+            const int bought =
+                finalState.purchases[s * kShopItems + static_cast<std::size_t>(itemIdx)];
+            if (bought <= 0) continue;
+            if (itemIdx == static_cast<int>(ShopItem::Time)) {
+                stats.timeUnitsBought += bought;
+            } else {
+                stats.healthUnitsBought += bought;
+            }
+            const ShopOffer& offer = shops[s].offers[static_cast<std::size_t>(itemIdx)];
+            const std::int64_t spent =
+                static_cast<std::int64_t>(bought) * offer.price +
+                static_cast<std::int64_t>(offer.priceStep) * bought * (bought - 1) / 2;
+            stats.goldSpent += static_cast<std::int32_t>(spent);
+        }
+    }
+
+    const std::size_t visitedSize = finalState.visited.size();
+    for (const std::int32_t idx : cache.floorTiles) {
+        const std::size_t u = static_cast<std::size_t>(idx);
+        if (u < visitedSize && finalState.visited[u] && cache.gold[u] > 0 &&
+            (cache.encounter[u] < 0 || cache.env[u] < 0)) {
+            stats.guardedGold += cache.gold[u];
+        }
+    }
+    return stats;
+}
+
 bool DestSlot::fastHasSafeEscape(const State& after) {
     const LevelCache& lc = cache;
     const int w = lc.width;
@@ -674,6 +757,7 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
 
     validMask.fill(0);
     slotTile.fill(-1);
+    slotItem.fill(-1);
     for (auto& s : summaries) s = DestSlotSummary{};
     for (auto& r : routes) r.clear();
 
@@ -733,10 +817,16 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
         summaries[0] = DestSlotSummary{
             true,
             slotTile[0],
+            -1,
+            scratchState.gold,
+            scratchState.health,
+            scratchState.timeLeft,
             scratchState.gold,
             scratchState.health,
             scratchState.timeLeft,
             afterDist,
+            0,
+            0,
         };
     }
 
@@ -789,14 +879,21 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
 
         routes[static_cast<std::size_t>(slotIdx)].swap(scratchRoute);
         slotTile[static_cast<std::size_t>(slotIdx)] = item.idx;
+        slotItem[static_cast<std::size_t>(slotIdx)] = -1;
         validMask[static_cast<std::size_t>(slotIdx)] = 1;
         summaries[static_cast<std::size_t>(slotIdx)] = DestSlotSummary{
             true,
             item.idx,
+            -1,
+            scratchState.gold,
+            scratchState.health,
+            scratchState.timeLeft,
             scratchState.gold,
             scratchState.health,
             scratchState.timeLeft,
             lc.distToExit[static_cast<std::size_t>(item.idx)],
+            0,
+            0,
         };
         return true;
     };
@@ -816,15 +913,105 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
         restCands.push_back(goldCands[goldIdx]);
     }
 
-    // Pass 2: fill up to slot 32 by arrival time ascending, ties by tile index ascending.
-    if (nextSlot < kDestSlots && !restCands.empty()) {
+    // Shop candidates: fill from slot 32 downward (at most kDestMaxShops, never slot 0 or 1).
+    int shopFloor = kDestSlots;
+    if (!lc.shops.empty()) {
+        shopCands.clear();
+        const std::int32_t playerTile = static_cast<std::int32_t>(py * w + px);
+        for (std::size_t si = 0; si < lc.shops.size(); ++si) {
+            const Shop& shop = lc.shops[si];
+            const std::int32_t tile =
+                static_cast<std::int32_t>(shop.position.y * w + shop.position.x);
+            int arrTime = -1;
+            std::int32_t labelId = -1;
+            if (tile == playerTile) {
+                arrTime = 0;
+                labelId = -1;
+            } else if (tile >= 0 && static_cast<std::size_t>(tile) < lc.tileCount &&
+                       safeTiles[static_cast<std::size_t>(tile)].stamp == safeSt) {
+                arrTime = safeTiles[static_cast<std::size_t>(tile)].arrivalTime;
+                labelId = safeTiles[static_cast<std::size_t>(tile)].arrivalLabel;
+            } else {
+                continue;
+            }
+
+            for (int itemIdx = 0; itemIdx < kShopItems; ++itemIdx) {
+                const ShopOffer& offer = shop.offers[static_cast<std::size_t>(itemIdx)];
+                const int bought =
+                    state.purchases[si * kShopItems + static_cast<std::size_t>(itemIdx)];
+                if (bought >= offer.stock) continue;
+                shopCands.push_back(ShopCandidateItem{
+                    tile, labelId, arrTime, static_cast<int>(si),
+                    static_cast<std::int8_t>(itemIdx)});
+            }
+        }
+
+        std::sort(shopCands.begin(), shopCands.end(),
+                  [](const ShopCandidateItem& a, const ShopCandidateItem& b) {
+                      if (a.time != b.time) return a.time < b.time;
+                      if (a.shopIdx != b.shopIdx) return a.shopIdx < b.shopIdx;
+                      return a.item < b.item;
+                  });
+
+        const int minShopSlot = std::max(2, kDestSlots - kDestMaxShops);
+        int shopSlot = kDestSlots - 1;
+        for (const ShopCandidateItem& sc : shopCands) {
+            if (shopSlot < minShopSlot || shopSlot < nextSlot) break;
+            if (sc.tile == playerTile) {
+                scratchRoute.clear();
+            } else {
+                if (sc.labelId < 0) continue;
+                reconstructSafeRoute(sc.labelId, scratchRoute);
+                if (scratchRoute.empty()) continue;
+            }
+            if (!replayRoute(state, scratchRoute, scratchState)) continue;
+            if (scratchState.status != Status::Exploring) continue;
+            const ShopItem sItem = static_cast<ShopItem>(sc.item);
+            if (!level.canBuy(scratchState, sItem)) continue;
+
+            const int price = level.nextPrice(scratchState, sc.shopIdx, sItem);
+            scratchBuyState = scratchState;
+            if (!level.buy(scratchBuyState, sItem)) continue;
+            if (!fastHasSafeEscape(scratchBuyState)) continue;
+
+            const ShopOffer& offer =
+                lc.shops[static_cast<std::size_t>(sc.shopIdx)].offers[static_cast<std::size_t>(sc.item)];
+            const int boughtAfter =
+                scratchBuyState.purchases[static_cast<std::size_t>(sc.shopIdx) * kShopItems +
+                                          static_cast<std::size_t>(sc.item)];
+            const std::size_t su = static_cast<std::size_t>(shopSlot);
+            routes[su].swap(scratchRoute);
+            slotTile[su] = sc.tile;
+            slotItem[su] = sc.item;
+            validMask[su] = 1;
+            summaries[su] = DestSlotSummary{
+                true,
+                sc.tile,
+                sc.item,
+                scratchState.gold,
+                scratchState.health,
+                scratchState.timeLeft,
+                scratchBuyState.gold,
+                scratchBuyState.health,
+                scratchBuyState.timeLeft,
+                lc.distToExit[static_cast<std::size_t>(sc.tile)],
+                price,
+                offer.stock - boughtAfter,
+            };
+            shopFloor = shopSlot;
+            --shopSlot;
+        }
+    }
+
+    // Pass 2: fill upward stopping before shop slots, by arrival time ascending, ties by tile index.
+    if (nextSlot < shopFloor && !restCands.empty()) {
         std::sort(restCands.begin(), restCands.end(),
                   [](const CandidateItem& a, const CandidateItem& b) {
                       if (a.time != b.time) return a.time < b.time;
                       return a.idx < b.idx;
                   });
         for (const CandidateItem& item : restCands) {
-            if (nextSlot >= kDestSlots) break;
+            if (nextSlot >= shopFloor) break;
             if (verifyAndFill(item, nextSlot)) {
                 ++nextSlot;
             }
@@ -842,9 +1029,13 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
     if (pairOut) std::fill_n(pairOut, kDestPairElements, 1.0f);
     if (cellOut) std::fill_n(cellOut, kDestCellElements, -1);
 
-    // Map each valid slot tile to its slot index for O(1) pair updates during Dijkstra.
+    // Map each valid slot tile to a linked list of all slot indices sharing that tile.
+    if (slotHeadOfTile.size() < lc.tileCount) {
+        slotHeadOfTile.assign(lc.tileCount, -1);
+    }
     bumpStamp(slotStamp, slotCurStamp, lc.tileCount);
     const std::uint32_t slSt = slotCurStamp;
+    slotNext.fill(-1);
     int numValidSlots = 0;
     for (int i = 0; i < kDestSlots; ++i) {
         if (!validMask[static_cast<std::size_t>(i)]) continue;
@@ -854,8 +1045,15 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
         }
         const std::int32_t tile = slotTile[static_cast<std::size_t>(i)];
         if (tile >= 0 && static_cast<std::size_t>(tile) < lc.tileCount) {
-            slotStamp[static_cast<std::size_t>(tile)] = slSt;
-            slotOfTile[static_cast<std::size_t>(tile)] = i;
+            const std::size_t tu = static_cast<std::size_t>(tile);
+            if (slotStamp[tu] != slSt) {
+                slotStamp[tu] = slSt;
+                slotHeadOfTile[tu] = i;
+                slotNext[static_cast<std::size_t>(i)] = -1;
+            } else {
+                slotNext[static_cast<std::size_t>(i)] = static_cast<std::int8_t>(slotHeadOfTile[tu]);
+                slotHeadOfTile[tu] = i;
+            }
         }
     }
 
@@ -871,14 +1069,16 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
         const int ty = tile / w;
         if (candOut) {
             const bool isExit = (i == 0);
+            const bool isShop = (sm.item >= 0);
             const std::size_t tileU = static_cast<std::size_t>(tile);
-            const int tileGold = (!isExit && tile >= 0) ? lc.gold[tileU] : 0;
-            const int tileEnc = (!isExit && tile >= 0) ? lc.encounter[tileU] : 0;
+            const int tileGold = (!isExit && !isShop && tile >= 0) ? lc.gold[tileU] : 0;
+            const int tileEnc = (!isExit && !isShop && tile >= 0) ? lc.encounter[tileU] : 0;
             const int tileHeal = tileEnc > 0 ? tileEnc : 0;
             const bool isGreedy = (i == 1 && tileGold > 0);
-            const int goldGained = sm.afterGold - state.gold;
-            const int healthChange = sm.afterHealth - state.health;
-            const int travelTime = timeLeft - sm.afterTimeLeft;
+            // For shop slots, route-only features describe the walk before buying.
+            const int goldGained = sm.walkGold - state.gold;
+            const int healthChange = sm.walkHealth - state.health;
+            const int travelTime = timeLeft - sm.walkTimeLeft;
             const bool exitReach = sm.afterDistToExit < kUnreachableTime;
             const double goldRate =
                 (tileGold > 0 && travelTime > 0)
@@ -904,6 +1104,25 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
             f[15] = clampOffset(ty - py);
             f[16] = 0.0f;  // nearby_gold_10
             f[17] = 0.0f;  // nearby_gold_25
+            if (isShop) {
+                const int timeBought = sm.afterTimeLeft - sm.walkTimeLeft;
+                const int healthBought = sm.afterHealth - sm.walkHealth;
+                f[18] = 1.0f;
+                f[19] = squashGold(sm.price);
+                f[20] = sm.walkGold > 0
+                            ? static_cast<float>(sm.price) / static_cast<float>(sm.walkGold)
+                            : 0.0f;
+                f[21] = squashTime(timeBought);
+                f[22] = static_cast<float>(healthBought) * invMaxHealth;
+                f[23] = static_cast<float>(sm.unitsLeftAfter) * (1.0f / 8.0f);
+            } else {
+                f[18] = 0.0f;
+                f[19] = 0.0f;
+                f[20] = 0.0f;
+                f[21] = 0.0f;
+                f[22] = 0.0f;
+                f[23] = 0.0f;
+            }
         }
 
         if (cellOut) {
@@ -938,6 +1157,9 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
     const std::int32_t dirDelta[4] = {-w, w, -1, 1};
     const std::int32_t exitIdx = lc.exitIdx;
     const std::size_t n = lc.tileCount;
+    if (dijkDist.size() < n) {
+        dijkDist.assign(n, kUnreachableTime);
+    }
     const bool slot0IsExit =
         (validMask[0] != 0 && lc.exitIdx >= 0 && slotTile[0] == lc.exitIdx);
     const int targetSlots = slot0IsExit ? (numValidSlots - 1) : numValidSlots;
@@ -965,12 +1187,14 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
         auto processSettled = [&](std::int32_t u, std::int32_t curDist) {
             const std::size_t uu = static_cast<std::size_t>(u);
             if (slotStamp[uu] == slSt) {
-                const int j = slotOfTile[uu];
-                if (pairRow && j != i && !(slot0IsExit && j == 0)) {
-                    pairRow[static_cast<std::size_t>(j)] = squashTime(curDist);
-                }
-                if (!(slot0IsExit && j == 0)) {
-                    --unsettledSlots;
+                for (int j = slotHeadOfTile[uu]; j >= 0;
+                     j = slotNext[static_cast<std::size_t>(j)]) {
+                    if (pairRow && j != i && !(slot0IsExit && j == 0)) {
+                        pairRow[static_cast<std::size_t>(j)] = squashTime(curDist);
+                    }
+                    if (!(slot0IsExit && j == 0)) {
+                        --unsettledSlots;
+                    }
                 }
             }
             if (candOut && u != startIdx && curDist <= 25 && !visByte[uu]) {
@@ -1081,6 +1305,12 @@ void DestEnv::writeInfo(const EpisodeInfo& info, int envIdx, const DestStepBuffe
     if (out.infoSeed) out.infoSeed[envIdx] = info.seed;
     if (out.infoStage) out.infoStage[envIdx] = info.stage;
     if (out.infoTotalGold) out.infoTotalGold[envIdx] = info.totalGold;
+    if (out.infoTimeUnitsBought) out.infoTimeUnitsBought[envIdx] = info.timeUnitsBought;
+    if (out.infoHealthUnitsBought) out.infoHealthUnitsBought[envIdx] = info.healthUnitsBought;
+    if (out.infoGoldSpent) out.infoGoldSpent[envIdx] = info.goldSpent;
+    if (out.infoDamageTaken) out.infoDamageTaken[envIdx] = info.damageTaken;
+    if (out.infoFinalHealth) out.infoFinalHealth[envIdx] = info.finalHealth;
+    if (out.infoGuardedGold) out.infoGuardedGold[envIdx] = info.guardedGold;
 }
 
 void DestEnv::workerLoop() {
@@ -1218,17 +1448,16 @@ void DestEnv::step(const std::int32_t* actions, const DestStepBuffers& out) {
         }
 
         const State before = slot.state;
-        const std::vector<Direction>& route = slot.core.routes[static_cast<std::size_t>(actions[i])];
-        for (const Direction d : route) {
-            if (!slot.core.level.step(slot.state, d)) break;
-            ++slot.moves;
-            if (slot.state.status != Status::Exploring) break;
-        }
+        const std::size_t actIdx = static_cast<std::size_t>(actions[i]);
+        const std::vector<Direction>& route = slot.core.routes[actIdx];
+        const std::int8_t item = slot.core.slotItem[actIdx];
+        slot.moves += slot.core.applySlot(route, item, slot.state, &slot.damageTaken);
         ++slot.decisions;
 
         out.rewards[i] = static_cast<float>(reward(before, slot.state));
 
         if (slot.state.status != Status::Exploring) {
+            const DestEpisodeStats stats = slot.core.computeEpisodeStats(slot.state);
             slot.lastInfo = EpisodeInfo{
                 score(slot.state),
                 slot.state.gold,
@@ -1238,6 +1467,12 @@ void DestEnv::step(const std::int32_t* actions, const DestStepBuffers& out) {
                 slot.levelSeed,
                 slot.stage,
                 slot.core.cache.totalGold,
+                stats.timeUnitsBought,
+                stats.healthUnitsBought,
+                stats.goldSpent,
+                slot.damageTaken,
+                stats.finalHealth,
+                stats.guardedGold,
             };
             out.dones[i] = 1;
             writeInfo(slot.lastInfo, i, out);

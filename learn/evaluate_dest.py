@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import csv
 import math
 import sys
 import time
+from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
@@ -26,15 +29,100 @@ from model import masked_log_probs, masked_sample_or_argmax
 from ppo import load_checkpoint
 
 
+def write_per_level_csv(rows: Sequence[dict[str, Any]], path: str | Path) -> None:
+    if not rows:
+        return
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "stage",
+        "seed",
+        "score",
+        "greedy",
+        "time_units",
+        "health_units",
+        "gold_spent",
+        "damage_taken",
+        "final_health",
+        "guarded_gold",
+    ]
+    with dest.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _ckpt_names(ckpt: dict[str, Any]) -> tuple[list[str] | None, list[str] | None, list[str] | None, list[str] | None]:
+    model_cfg = ckpt.get("model_config") or {}
+    base_cfg = model_cfg.get("base_config") or {}
+    near = ckpt.get("near_channel_names") or base_cfg.get("near_channel_names")
+    far = ckpt.get("far_channel_names") or base_cfg.get("far_channel_names")
+    num = ckpt.get("number_names") or base_cfg.get("number_names")
+    cand = ckpt.get("cand_feature_names") or model_cfg.get("cand_feature_names")
+    return (
+        list(near) if near is not None else None,
+        list(far) if far is not None else None,
+        list(num) if num is not None else None,
+        list(cand) if cand is not None else None,
+    )
+
+
 def build_dest_model_from_checkpoint(
-    ckpt: dict[str, Any], device: torch.device, channels_last: bool = False
+    ckpt: dict[str, Any],
+    device: torch.device,
+    channels_last: bool = False,
+    allow_grow: bool = True,
 ) -> DestNet:
-    if "model_config" in ckpt:
-        model = DestNet.from_config(ckpt["model_config"])
+    old_near, old_far, old_num, old_cand = _ckpt_names(ckpt)
+    cur_near = list(dest_env.NEAR_CHANNEL_NAMES)
+    cur_far = list(dest_env.FAR_CHANNEL_NAMES)
+    cur_num = list(dest_env.NUMBER_NAMES)
+    cur_cand = list(dest_env.DEST_FEATURE_NAMES)
+
+    diffs: list[str] = []
+    if old_near is not None and old_near != cur_near:
+        diffs.append(f"near ({len(old_near)}->{len(cur_near)})")
+    if old_far is not None and old_far != cur_far:
+        diffs.append(f"far ({len(old_far)}->{len(cur_far)})")
+    if old_num is not None and old_num != cur_num:
+        diffs.append(f"numbers ({len(old_num)}->{len(cur_num)})")
+    if old_cand is not None and old_cand != cur_cand:
+        diffs.append(f"cand ({len(old_cand)}->{len(cur_cand)})")
+
+    if not diffs:
+        if "model_config" in ckpt:
+            model = DestNet.from_config(ckpt["model_config"])
+        else:
+            model = DestNet.from_env()
+        state = ckpt["model"] if "model" in ckpt else ckpt
+        model.load_state_dict(state)
     else:
-        model = DestNet.from_env()
-    state = ckpt["model"] if "model" in ckpt else ckpt
-    model.load_state_dict(state)
+        if not allow_grow:
+            raise ValueError(
+                f"Checkpoint channel/feature names do not match current env: {', '.join(diffs)}"
+            )
+        if "model_config" in ckpt:
+            target_cfg = copy.deepcopy(ckpt["model_config"])
+            base_cfg = target_cfg.setdefault("base_config", {})
+            base_cfg["near_channels"] = dest_env.NEAR_CHANNELS
+            base_cfg["near_channel_names"] = cur_near
+            base_cfg["far_channels"] = dest_env.FAR_CHANNELS
+            base_cfg["far_channel_names"] = cur_far
+            base_cfg["num_features"] = dest_env.NUM_FEATURES
+            base_cfg["number_names"] = cur_num
+            target_cfg["num_cand_features"] = dest_env.DEST_FEATURES
+            target_cfg["cand_feature_names"] = cur_cand
+            model = DestNet.from_config(target_cfg)
+        else:
+            model = DestNet.from_env()
+        report = model.grow_from(ckpt)
+        print(
+            f"Grew DestNet checkpoint ({', '.join(diffs)}; "
+            f"+{len(report['added_near'])} near, +{len(report['added_far'])} far, "
+            f"+{len(report['added_numbers'])} num, +{len(report['added_cand'])} cand)",
+            flush=True,
+        )
+
     model.to(device)
     if channels_last:
         model.to(memory_format=torch.channels_last)
@@ -57,6 +145,7 @@ def evaluate_dest_stage(
     max_decisions: int = 10_000,
     torch_generator: torch.Generator | None = None,
     policy: str = "net",
+    per_level_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Evaluate ``model`` (or ``policy='greedy'``) on ``levels`` consecutive seeds of ``stage``."""
     if policy not in ("net", "greedy"):
@@ -83,6 +172,12 @@ def evaluate_dest_stage(
     total_golds = np.zeros(levels, dtype=np.int64)
     statuses = np.zeros(levels, dtype=np.int32)
     moves = np.zeros(levels, dtype=np.int64)
+    time_units = np.zeros(levels, dtype=np.int64)
+    health_units = np.zeros(levels, dtype=np.int64)
+    gold_spent = np.zeros(levels, dtype=np.int64)
+    damage_taken = np.zeros(levels, dtype=np.int64)
+    final_health = np.zeros(levels, dtype=np.int64)
+    guarded_gold = np.zeros(levels, dtype=np.int64)
 
     t0 = time.perf_counter()
     offset = 0
@@ -138,6 +233,12 @@ def evaluate_dest_stage(
                     total_golds[offset + idx] = env.info_total_gold[idx]
                     statuses[offset + idx] = env.info_status[idx]
                     moves[offset + idx] = env.info_moves[idx]
+                    time_units[offset + idx] = env.info_time_units_bought[idx]
+                    health_units[offset + idx] = env.info_health_units_bought[idx]
+                    gold_spent[offset + idx] = env.info_gold_spent[idx]
+                    damage_taken[offset + idx] = env.info_damage_taken[idx]
+                    final_health[offset + idx] = env.info_final_health[idx]
+                    guarded_gold[offset + idx] = env.info_guarded_gold[idx]
                     ever_done[idx] = True
                 if ever_done.all():
                     break
@@ -153,12 +254,29 @@ def evaluate_dest_stage(
         np.int64
     )
     optimal: np.ndarray | None = None
-    if stage == "tiny":
+    if stage in ("tiny", "shop_tiny"):
         opt_raw = dungeon_env.optimal_scores_batch(
             stages_all, seeds_all, num_threads=num_threads
         ).astype(np.int64)
         if np.all(opt_raw >= 0):
             optimal = opt_raw
+
+    if per_level_out is not None:
+        for i in range(levels):
+            per_level_out.append(
+                {
+                    "stage": stage,
+                    "seed": int(seeds_all[i]),
+                    "score": int(scores[i]),
+                    "greedy": int(greedy[i]),
+                    "time_units": int(time_units[i]),
+                    "health_units": int(health_units[i]),
+                    "gold_spent": int(gold_spent[i]),
+                    "damage_taken": int(damage_taken[i]),
+                    "final_health": int(final_health[i]),
+                    "guarded_gold": int(guarded_gold[i]),
+                }
+            )
 
     diff = (scores - greedy).astype(np.float64)
     diff_se = float(diff.std(ddof=1) / math.sqrt(levels)) if levels > 1 else 0.0
@@ -200,6 +318,13 @@ def evaluate_dest_stage(
         "diff_mean": float(diff.mean()),
         "diff_se": diff_se,
         "mean_moves": float(moves.mean()),
+        "time_units": float(time_units.mean()),
+        "health_units": float(health_units.mean()),
+        "gold_spent": float(gold_spent.mean()),
+        "damage_taken": float(damage_taken.mean()),
+        "final_health": float(final_health.mean()),
+        "guarded_gold": float(guarded_gold.mean()),
+        "bought_share": float(np.mean((time_units + health_units) > 0)),
         "eval_sec": eval_sec,
         "safe_mask": True,
     }
@@ -218,6 +343,7 @@ def evaluate_dest_stages(
     channels_last: bool = False,
     seed: int = 0,
     policy: str = "net",
+    per_level_out: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     gen = None
@@ -240,6 +366,7 @@ def evaluate_dest_stages(
                 channels_last=channels_last,
                 torch_generator=gen,
                 policy=policy,
+                per_level_out=per_level_out,
             )
         )
     return results
@@ -276,6 +403,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--channels-last", action="store_true", help="Use channels_last memory format")
     p.add_argument("--seed", type=int, default=0, help="Sampling seed when --sample is set")
     p.add_argument("--csv", type=str, default=None, help="Optional CSV output path")
+    p.add_argument(
+        "--per-level-csv",
+        type=str,
+        default=None,
+        help="Optional per-level CSV output path (stage, seed, score, greedy, shop/survival stats)",
+    )
     return p.parse_args(argv)
 
 
@@ -307,6 +440,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(seeds=[{args.seed_start}, {args.seed_start + args.levels - 1}])"
         )
 
+    per_level_rows: list[dict[str, Any]] | None = [] if args.per_level_csv else None
     results = evaluate_dest_stages(
         model=model,
         stages=args.stages,
@@ -320,11 +454,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         channels_last=args.channels_last,
         seed=args.seed,
         policy=args.policy,
+        per_level_out=per_level_rows,
     )
     print_table(results)
     if args.csv:
         write_csv(results, args.csv)
         print(f"Wrote CSV to {args.csv}")
+    if args.per_level_csv and per_level_rows is not None:
+        write_per_level_csv(per_level_rows, args.per_level_csv)
+        print(f"Wrote per-level CSV to {args.per_level_csv}")
     return 0
 
 

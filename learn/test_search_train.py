@@ -356,12 +356,39 @@ def test_save_resume_and_eval_compat() -> None:
     print("  [ok] save/resume and evaluate_dest/search compatibility")
 
 
+def test_shop_fraction_and_resume_mismatch() -> None:
+    cfg = SearchConfig(sims=4, top_m=4, leaf="value", backup="mean", gumbel_scale=1.0, seed=19)
+    with DestSearch.train(4, config=cfg, num_threads=2, stage_weights=[0.5, 0.5, 0, 0, 0]) as s:
+        s.set_shop_fraction(0.7)
+        s.reset()
+        eval_c, _, _ = s.advance(0, None, None)
+        assert eval_c == 4
+        assert s.eval_cand.shape == (4, dest_env.DEST_SLOTS, dest_env.DEST_FEATURES)
+        assert s.eval_near.shape == (4, dest_env.NEAR_CHANNELS, dest_env.NEAR_SIZE, dest_env.NEAR_SIZE)
+
+    ckpt_path = Path(__file__).resolve().parent.parent / "runs" / "search_train" / "step3_dest.pt"
+    if ckpt_path.is_file():
+        old_ckpt = load_checkpoint(str(ckpt_path), device="cpu")
+        try:
+            build_dest_model_from_checkpoint(old_ckpt, device=torch.device("cpu"), allow_grow=False)
+            raise AssertionError("Expected ValueError on mismatched resume checkpoint")
+        except ValueError:
+            pass
+        grown = build_dest_model_from_checkpoint(old_ckpt, device=torch.device("cpu"), allow_grow=True)
+        assert grown.num_cand_features == dest_env.DEST_FEATURES
+        assert grown.base.near_channels == dest_env.NEAR_CHANNELS
+        assert grown.base.far_channels == dest_env.FAR_CHANNELS
+        assert grown.base.num_features == dest_env.NUM_FEATURES
+    print("  [ok] shop_fraction in DestSearch.train and resume mismatch guard")
+
+
 def main() -> int:
     print("Running test_search_train.py...")
     test_contract_random_network()
     test_ring_and_slot_pool()
     test_overfit_small_batch()
     test_save_resume_and_eval_compat()
+    test_shop_fraction_and_resume_mismatch()
     print("All search train tests passed")
     return 0
 

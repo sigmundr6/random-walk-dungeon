@@ -82,6 +82,14 @@ int runOptimalOnLevel(int stage, std::uint64_t seed) {
             }
         }
     }
+    for (const Shop& shop : level.shops()) {
+        for (const ShopOffer& offer : shop.offers) {
+            if (offer.stock > 0) {
+                oneTimeCount += offer.stock;
+                if (oneTimeCount > 32) return -1;
+            }
+        }
+    }
     return solveExactly(level).bestScore;
 }
 
@@ -446,6 +454,21 @@ DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary) 
     }
 }
 
+DUNGEON_API int dungeon_dest_set_shop_fraction(DungeonDestEnv* env, double fraction) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.setShopFraction(fraction);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
 DUNGEON_API int dungeon_dest_reset(DungeonDestEnv* env, float* near_out, float* far_out,
                                    float* numbers_out, uint8_t* mask_out, float* cand_out,
                                    float* pair_out, int32_t* cell_out) {
@@ -469,7 +492,10 @@ DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, f
                                   float* reward_out, uint8_t* done_out, int32_t* score_out,
                                   int32_t* gold_out, int32_t* status_out, int32_t* moves_out,
                                   int32_t* decisions_out, uint64_t* seed_out, int32_t* stage_out,
-                                  int32_t* total_gold_out) {
+                                  int32_t* total_gold_out, int32_t* time_units_bought_out,
+                                  int32_t* health_units_bought_out, int32_t* gold_spent_out,
+                                  int32_t* damage_taken_out, int32_t* final_health_out,
+                                  int32_t* guarded_gold_out) {
     clearError();
     if (!env) {
         setError("env is null");
@@ -494,6 +520,12 @@ DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, f
         buffers.infoSeed = seed_out;
         buffers.infoStage = stage_out;
         buffers.infoTotalGold = total_gold_out;
+        buffers.infoTimeUnitsBought = time_units_bought_out;
+        buffers.infoHealthUnitsBought = health_units_bought_out;
+        buffers.infoGoldSpent = gold_spent_out;
+        buffers.infoDamageTaken = damage_taken_out;
+        buffers.infoFinalHealth = final_health_out;
+        buffers.infoGuardedGold = guarded_gold_out;
         env->impl.step(actions, buffers);
         return 0;
     } catch (const std::exception& e) {
@@ -606,6 +638,21 @@ DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, in
     }
 }
 
+DUNGEON_API int dungeon_search_set_shop_fraction(DungeonDestSearch* search, double fraction) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setShopFraction(fraction);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
 DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search) {
     clearError();
     if (!search) {
@@ -637,7 +684,10 @@ DUNGEON_API int dungeon_search_advance(
     float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
     uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
     int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out,
-    int32_t* dec_gold_out, float* dec_scale_out) {
+    int32_t* dec_gold_out, float* dec_scale_out,
+    int32_t* done_time_units_bought_out, int32_t* done_health_units_bought_out,
+    int32_t* done_gold_spent_out, int32_t* done_damage_taken_out,
+    int32_t* done_final_health_out, int32_t* done_guarded_gold_out) {
     clearError();
     if (!search) {
         setError("search is null");
@@ -665,6 +715,12 @@ DUNGEON_API int dungeon_search_advance(
         b.doneStage = done_stage_out;
         b.doneTotalGold = done_total_gold_out;
         b.doneInitialPlayoutScore = done_init_playout_score_out;
+        b.doneTimeUnitsBought = done_time_units_bought_out;
+        b.doneHealthUnitsBought = done_health_units_bought_out;
+        b.doneGoldSpent = done_gold_spent_out;
+        b.doneDamageTaken = done_damage_taken_out;
+        b.doneFinalHealth = done_final_health_out;
+        b.doneGuardedGold = done_guarded_gold_out;
         b.decCount = dec_count_out;
         b.decGameIds = dec_game_ids_out;
         b.decNear = dec_near_out;

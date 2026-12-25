@@ -346,6 +346,35 @@ DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python
 DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name search_train --vary-conditions --resume
 ```
 
+#### Shops in learning and evaluation
+
+Nine shop stages mirror the plain stages in the same order with shops enabled (`shop_tiny`,
+`shop_small`, `shop_medium`, `shop_large`, `shop_full`, `shop_tight`, `shop_loose`, `shop_deadly`,
+`shop_huge`). On the same seed, a shop stage generates the same dungeon plus shops.
+
+- **Training with shops**: pass `--shop-fraction <0..1>` to `learn/train_search.py` to enable shops
+  on that fraction of training episodes (when `--vary-conditions` is set, `priceScale` is drawn
+  log-uniformly in `[0.4, 2.0]` and the amounts, stock and number of shops vary too, so the shop
+  settings can be tuned without training again). `--eval-stages` accepts shop stages; quick eval prints mean
+  purchases per game (`buy=`) on shop stages.
+- **Per-level CSV**: `learn/evaluate_dest.py` and `learn/evaluate_search.py` accept
+  `--per-level-csv <file>` to write per-level `stage, seed, score, greedy, time_units,
+  health_units, gold_spent, damage_taken, final_health, guarded_gold` for paired comparisons (e.g.
+  `full` vs `shop_full`). Both scripts also print per-stage shop and survival means when evaluating.
+- **Growing old checkpoints**: `build_dest_model_from_checkpoint` automatically grows older
+  `DestNet` checkpoints (via `DestNet.grow_from`) when channel or candidate feature names differ
+  from the current library, initializing new input channels and candidate features to zero weights.
+  `train_search.py --init` may grow an older checkpoint; `train_search.py --resume` requires an
+  exact match because of optimizer state.
+
+```
+# Evaluate on plain and shop stages with per-level CSV output
+DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/evaluate_dest.py runs/search_train/step3_dest.pt --stages full shop_full --levels 200 --per-level-csv runs/paired.csv
+
+# Train with shops enabled on 70% of episodes
+DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name shop_run --init runs/search_train/step3_dest.pt --vary-conditions --shop-fraction 0.7 --eval-stages full shop_full
+```
+
 ##### Results of look-ahead search and of training on it
 
 The network was trained for 10 hours (5.7 million destination choices) on what the search found,

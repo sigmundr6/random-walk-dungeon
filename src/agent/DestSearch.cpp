@@ -219,6 +219,16 @@ void DestSearch::setVaryConditions(bool vary) {
     config_.varyConditions = vary;
 }
 
+void DestSearch::setShopFraction(double fraction) {
+    if (evalMode_) {
+        throw std::invalid_argument("Cannot set shop fraction in evaluation mode");
+    }
+    if (!(std::isfinite(fraction) && fraction >= 0.0 && fraction <= 1.0)) {
+        throw std::invalid_argument("shopFraction must be finite and in [0, 1]");
+    }
+    config_.shopFraction = fraction;
+}
+
 std::uint64_t DestSearch::nextSeed(GameState& g) {
     constexpr std::uint64_t kSpan = std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
     return kMinTrainSeed + (splitMix64(g.rngState) % kSpan);
@@ -243,11 +253,14 @@ void DestSearch::startEpisode(GameState& g, std::int32_t stage, std::uint64_t le
     g.stage = stage;
     g.levelSeed = levelSeed;
     const bool vary = !evalMode_ && config_.varyConditions;
+    const double shopFrac = evalMode_ ? 0.0 : config_.shopFraction;
     g.episodeVaryConditions = vary;
-    const State initial = g.core.loadLevel(stage, levelSeed, vary);
+    g.episodeShopFraction = shopFrac;
+    const State initial = g.core.loadLevel(stage, levelSeed, vary, shopFrac);
     g.rewardScale = std::sqrt(25.0f + static_cast<float>(g.core.cache.totalGold));
     g.moves = 0;
     g.decisions = 0;
+    g.damageTaken = 0;
     g.initialPlayoutScore = 0;
     g.initialPlayoutDone = false;
     g.evalFinished = false;
@@ -285,6 +298,7 @@ std::int32_t DestSearch::allocateNode(GameState& g, const State& state) {
 
 void DestSearch::storeCandidates(GameState& g, TreeNode& node) {
     node.validMask = g.core.validMask;
+    node.slotItem = g.core.slotItem;
     node.validCount = 0;
     for (int s = 0; s < kDestSlots; ++s) {
         const std::size_t su = static_cast<std::size_t>(s);
@@ -299,6 +313,7 @@ void DestSearch::storeCandidates(GameState& g, TreeNode& node) {
         } else {
             node.routeOffset[su] = 0;
             node.routeLen[su] = 0;
+            node.slotItem[su] = -1;
         }
         node.childIdx[su] = -1;
         node.visits[su] = 0;
@@ -315,6 +330,7 @@ void DestSearch::storeCandidates(GameState& g, TreeNode& node) {
 
 void DestSearch::storeScratchCandidates(GameState& g) {
     g.scratchMask = g.core.validMask;
+    g.scratchSlotItem = g.core.slotItem;
     g.scratchRouteBytes.clear();
     for (int s = 0; s < kDestSlots; ++s) {
         const std::size_t su = static_cast<std::size_t>(s);
@@ -328,23 +344,21 @@ void DestSearch::storeScratchCandidates(GameState& g) {
         } else {
             g.scratchRouteOffset[su] = 0;
             g.scratchRouteLen[su] = 0;
+            g.scratchSlotItem[su] = -1;
         }
     }
 }
 
 void DestSearch::replayNodeEdge(GameState& g, std::int32_t nodeIdx, std::int32_t slot,
                                 State& outAfter, std::int32_t& outEdgeReward,
-                                float& outScaledReward) const {
+                                float& outScaledReward, std::int32_t* damageTaken) const {
     const TreeNode& node = g.nodes[static_cast<std::size_t>(nodeIdx)];
     const std::size_t su = static_cast<std::size_t>(slot);
     outAfter = node.state;
     const std::uint32_t off = node.routeOffset[su];
     const std::uint16_t len = node.routeLen[su];
-    for (std::uint16_t i = 0; i < len; ++i) {
-        const Direction d = static_cast<Direction>(g.routeBytes[off + i]);
-        if (!g.core.level.step(outAfter, d)) break;
-        if (outAfter.status != Status::Exploring) break;
-    }
+    const std::uint8_t* ptr = len > 0 ? (g.routeBytes.data() + off) : nullptr;
+    (void)g.core.applyPackedSlot(ptr, len, node.slotItem[su], outAfter, damageTaken);
     outEdgeReward = reward(node.state, outAfter);
     outScaledReward = static_cast<float>(outEdgeReward) / g.rewardScale;
 }
@@ -354,11 +368,8 @@ void DestSearch::replayScratchEdge(GameState& g, std::int32_t slot, State& outAf
     outAfter = g.scratchPlayoutState;
     const std::uint32_t off = g.scratchRouteOffset[su];
     const std::uint16_t len = g.scratchRouteLen[su];
-    for (std::uint16_t i = 0; i < len; ++i) {
-        const Direction d = static_cast<Direction>(g.scratchRouteBytes[off + i]);
-        if (!g.core.level.step(outAfter, d)) break;
-        if (outAfter.status != Status::Exploring) break;
-    }
+    const std::uint8_t* ptr = len > 0 ? (g.scratchRouteBytes.data() + off) : nullptr;
+    (void)g.core.applyPackedSlot(ptr, len, g.scratchSlotItem[su], outAfter, nullptr);
 }
 
 void DestSearch::computeCompletedQAndSigma(const GameState& g, const TreeNode& node,
@@ -970,7 +981,8 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
         State after;
         std::int32_t edgeRew = 0;
         float scaledRew = 0.0f;
-        replayNodeEdge(g, g.rootIdx, chosen, after, edgeRew, scaledRew);
+        replayNodeEdge(g, g.rootIdx, chosen, after, edgeRew, scaledRew, &g.damageTaken);
+        const DestEpisodeStats stats = g.core.computeEpisodeStats(after);
         g.hasDone = true;
         g.lastDoneInfo = EpisodeInfo{
             score(after),
@@ -982,7 +994,14 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
             g.stage,
             g.core.cache.totalGold,
             g.initialPlayoutScore,
+            stats.timeUnitsBought,
+            stats.healthUnitsBought,
+            stats.goldSpent,
+            g.damageTaken,
+            stats.finalHealth,
+            stats.guardedGold,
             g.episodeVaryConditions,
+            g.episodeShopFraction,
         };
         if (evalMode_) {
             g.evalFinished = true;
@@ -999,6 +1018,11 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
     }
 
     if (existingChild >= 0) {
+        // Track damage from the committed root move before compacting away the old root.
+        State tmpAfter;
+        std::int32_t edgeRew = 0;
+        float scaledRew = 0.0f;
+        replayNodeEdge(g, g.rootIdx, chosen, tmpAfter, edgeRew, scaledRew, &g.damageTaken);
         compactTreeFrom(g, existingChild);
         g.phase = g.nodes[0].expanded ? Phase::Deciding : Phase::NeedRootEval;
         return;
@@ -1007,8 +1031,9 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
     State after;
     std::int32_t edgeRew = 0;
     float scaledRew = 0.0f;
-    replayNodeEdge(g, g.rootIdx, chosen, after, edgeRew, scaledRew);
+    replayNodeEdge(g, g.rootIdx, chosen, after, edgeRew, scaledRew, &g.damageTaken);
     if (after.status != Status::Exploring) {
+        const DestEpisodeStats stats = g.core.computeEpisodeStats(after);
         g.hasDone = true;
         g.lastDoneInfo = EpisodeInfo{
             score(after),
@@ -1020,7 +1045,14 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
             g.stage,
             g.core.cache.totalGold,
             g.initialPlayoutScore,
+            stats.timeUnitsBought,
+            stats.healthUnitsBought,
+            stats.goldSpent,
+            g.damageTaken,
+            stats.finalHealth,
+            stats.guardedGold,
             g.episodeVaryConditions,
+            g.episodeShopFraction,
         };
         if (evalMode_) {
             g.evalFinished = true;
@@ -1334,6 +1366,12 @@ void DestSearch::advance(int prevCount, const float* prevLogits, const float* pr
             if (out.doneInitialPlayoutScore) {
                 out.doneInitialPlayoutScore[r] = info.initialPlayoutScore;
             }
+            if (out.doneTimeUnitsBought) out.doneTimeUnitsBought[r] = info.timeUnitsBought;
+            if (out.doneHealthUnitsBought) out.doneHealthUnitsBought[r] = info.healthUnitsBought;
+            if (out.doneGoldSpent) out.doneGoldSpent[r] = info.goldSpent;
+            if (out.doneDamageTaken) out.doneDamageTaken[r] = info.damageTaken;
+            if (out.doneFinalHealth) out.doneFinalHealth[r] = info.finalHealth;
+            if (out.doneGuardedGold) out.doneGuardedGold[r] = info.guardedGold;
         }
     }
 
@@ -1367,7 +1405,8 @@ void DestSearch::advance(int prevCount, const float* prevLogits, const float* pr
                     if (g.hasDone) {
                         DestSlot tmp;
                         (void)tmp.loadLevel(g.lastDoneInfo.stage, g.lastDoneInfo.seed,
-                                            g.lastDoneInfo.varyConditions);
+                                            g.lastDoneInfo.varyConditions,
+                                            g.lastDoneInfo.shopFraction);
                         if (out.decNear && out.decFar && out.decNumbers) {
                             tmp.writeObservation(g.lastDecState,
                                                  out.decNear + ur * kNearElements,
@@ -1542,6 +1581,12 @@ std::vector<Direction> DestSearch::gameRootRoute(int gameIdx, int slot) const {
         out.push_back(static_cast<Direction>(g.routeBytes[root.routeOffset[su] + i]));
     }
     return out;
+}
+
+std::int8_t DestSearch::gameRootSlotItem(int gameIdx, int slot) const {
+    const GameState& g = games_[static_cast<std::size_t>(gameIdx)];
+    const TreeNode& root = g.nodes[static_cast<std::size_t>(g.rootIdx)];
+    return root.slotItem[static_cast<std::size_t>(slot)];
 }
 
 const LevelCache& DestSearch::gameCache(int gameIdx) const {

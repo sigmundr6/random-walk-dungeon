@@ -10,7 +10,7 @@
 
 inline constexpr int kNearSize = 25;
 inline constexpr int kNearRadius = kNearSize / 2;  // 12
-inline constexpr int kNearChannels = 19;
+inline constexpr int kNearChannels = 21;
 inline constexpr std::size_t kNearElements =
     static_cast<std::size_t>(kNearChannels) * kNearSize * kNearSize;
 
@@ -18,11 +18,11 @@ inline constexpr int kFarCellSize = 5;
 inline constexpr int kFarSize = 33;
 inline constexpr int kFarRadius = kFarSize / 2;  // 16
 inline constexpr int kFarHalfSpan = kFarRadius * kFarCellSize + kFarCellSize / 2;  // 82
-inline constexpr int kFarChannels = 9;
+inline constexpr int kFarChannels = 10;
 inline constexpr std::size_t kFarElements =
     static_cast<std::size_t>(kFarChannels) * kFarSize * kFarSize;
 
-inline constexpr int kNumberFeatures = 11;
+inline constexpr int kNumberFeatures = 13;
 inline constexpr int kNumActions = 4;
 
 inline constexpr float kSquashScale = 30.0f;
@@ -54,6 +54,8 @@ inline constexpr std::array<const char*, kNearChannels> kNearChannelNames = {
     "time_from_here",
     "time_to_exit",
     "slack",
+    "shop_time_value",
+    "shop_health_value",
 };
 
 inline constexpr std::array<const char*, kFarChannels> kFarChannelNames = {
@@ -66,6 +68,7 @@ inline constexpr std::array<const char*, kFarChannels> kFarChannelNames = {
     "contains_exit",
     "min_time_from_here",
     "max_slack",
+    "shop_count",
 };
 
 inline constexpr std::array<const char*, kNumberFeatures> kNumberFeatureNames = {
@@ -80,6 +83,8 @@ inline constexpr std::array<const char*, kNumberFeatures> kNumberFeatureNames = 
     "reachable_gold_squashed",
     "gold_collected_fraction",
     "reward_scale",
+    "time_buyable_squashed",
+    "health_above_max",
 };
 
 inline float squashTime(int t) {
@@ -110,6 +115,8 @@ struct LevelCache {
     std::vector<std::int16_t> env;
     std::vector<std::int16_t> encounter;
     std::vector<std::int16_t> gold;
+    std::vector<std::int8_t> shopAt;  // shop index or -1
+    std::vector<Shop> shops;
     std::vector<std::int32_t> distToExit;  // kUnreachableTime when unreachable
     std::vector<std::int32_t> floorTiles;  // indices of walkable tiles
 
@@ -121,7 +128,8 @@ class ObservationBuilder {
 public:
     void prepare(const LevelCache& cache);
 
-    // Writes CHW near [19,25,25], far [9,33,33], numbers [10].
+    // Writes CHW near [kNearChannels, kNearSize, kNearSize], far [kFarChannels, kFarSize, kFarSize],
+    // numbers [kNumberFeatures].
     // Non-floor and out-of-map tiles are all zeros in near.
     // Travel times ignore health and respect direction/one-way; exit ends the run.
     void write(const LevelCache& cache, const State& state, float* nearOut, float* farOut,

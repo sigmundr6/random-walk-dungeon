@@ -15,10 +15,10 @@
 #include <vector>
 
 struct StepBuffers {
-    float* nearOut = nullptr;         // [N, 19, 25, 25]
-    float* farOut = nullptr;          // [N, 9, 33, 33]
-    float* numbersOut = nullptr;      // [N, 10]
-    std::uint8_t* legalMask = nullptr;  // [N, 4]
+    float* nearOut = nullptr;         // [N, kNearChannels, kNearSize, kNearSize]
+    float* farOut = nullptr;          // [N, kFarChannels, kFarSize, kFarSize]
+    float* numbersOut = nullptr;      // [N, kNumberFeatures]
+    std::uint8_t* legalMask = nullptr;  // [N, kNumActions]
     float* rewards = nullptr;         // [N]
     std::uint8_t* dones = nullptr;    // [N]
 

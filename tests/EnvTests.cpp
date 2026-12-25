@@ -92,13 +92,13 @@ void testObservationHandBuilt() {
     std::vector<float> nums(kNumberFeatures);
     computeObservation(level, s, near.data(), far.data(), nums.data());
 
-    // Off-map tile (-1, 0) from start (0,0) -> all 19 channels must be 0.
+    // Off-map tile (-1, 0) from start (0,0) -> all kNearChannels channels must be 0.
     for (int ch = 0; ch < kNearChannels; ++ch) {
         checkNear(nearAt(near, ch, 0, -1), 0.0f,
                   "off-map tile channel " + std::to_string(ch) + " is 0");
     }
 
-    // Wall tile (2, 1) inside map -> all 19 channels must be 0.
+    // Wall tile (2, 1) inside map -> all kNearChannels channels must be 0.
     for (int ch = 0; ch < kNearChannels; ++ch) {
         checkNear(nearAt(near, ch, 1, 2), 0.0f,
                   "wall tile channel " + std::to_string(ch) + " is 0");
@@ -907,12 +907,129 @@ void testTeacherDeterminismAndCorrectness() {
     }
 }
 
+void testShopObservationAndStages() {
+    check(kBaseStageCount == 5, "kBaseStageCount stays 5");
+    check(kStageCount == 18, "kStageCount is 18");
+    const std::array<const char*, 9> plainNames = {
+        "tiny", "small", "medium", "large", "full", "tight", "loose", "deadly", "huge"};
+    const std::array<const char*, 9> shopNames = {
+        "shop_tiny", "shop_small", "shop_medium", "shop_large", "shop_full",
+        "shop_tight", "shop_loose", "shop_deadly", "shop_huge"};
+    for (int i = 0; i < 9; ++i) {
+        check(std::string(stageName(i)) == plainNames[i], "plain stage name unchanged");
+        check(std::string(stageName(i + 9)) == shopNames[i], "shop stage name matches");
+        check(!stageConfig(i).shops.enabled, "plain stage shops disabled");
+        check(stageConfig(i + 9).shops.enabled, "shop stage shops enabled");
+        check(!stageInfo(i + 9).isBase, "shop stage is not base");
+    }
+
+    // trainingConfig with shopFraction = 0 reproduces plain/varied configs exactly.
+    for (std::uint64_t seed = 100; seed < 120; ++seed) {
+        const LevelConfig c0 = trainingConfig(static_cast<int>(Stage::Full), seed, false, 0.0);
+        check(!c0.shops.enabled && c0.timeSlack == stageConfig(static_cast<int>(Stage::Full)).timeSlack,
+              "trainingConfig(vary=false, shop=0) matches stageConfig");
+        const LevelConfig c1 = trainingConfig(static_cast<int>(Stage::Full), seed, true, 0.0);
+        const LevelConfig cv = variedConfig(stageConfig(static_cast<int>(Stage::Full)), seed);
+        check(!c1.shops.enabled && c1.timeSlack == cv.timeSlack &&
+                  c1.monsterChance == cv.monsterChance && c1.hazardChance == cv.hazardChance,
+              "trainingConfig(vary=true, shop=0) matches variedConfig");
+    }
+
+    // trainingConfig with shopFraction > 0 keeps non-shop draws identical and varies priceScale in [0.4, 2.0].
+    int shopCount = 0;
+    double minPrice = 1e9, maxPrice = 0.0;
+    for (std::uint64_t seed = 0; seed < 400; ++seed) {
+        const LevelConfig c = trainingConfig(static_cast<int>(Stage::Full), seed, true, 0.7);
+        const LevelConfig cv = variedConfig(stageConfig(static_cast<int>(Stage::Full)), seed);
+        check(c.timeSlack == cv.timeSlack && c.monsterChance == cv.monsterChance &&
+                  c.hazardChance == cv.hazardChance,
+              "shopRandom does not perturb variedConfig draws");
+        if (c.shops.enabled) {
+            ++shopCount;
+            check(c.shops.priceScale >= 0.4 - 1e-9 && c.shops.priceScale <= 2.0 + 1e-9,
+                  "priceScale in [0.4, 2.0]");
+            minPrice = std::min(minPrice, c.shops.priceScale);
+            maxPrice = std::max(maxPrice, c.shops.priceScale);
+        }
+    }
+    check(shopCount > 220 && shopCount < 340, "shopFraction=0.7 yields ~70% shops");
+    check(minPrice < 0.45 && maxPrice > 1.8, "priceScale covers [0.4, 2.0]");
+
+    // Hand-built shop observation test.
+    Dungeon d(4, 1);
+    for (int x = 0; x < 4; ++x) d.set({x, 0}, Tile::Floor);
+    d.setSpawn({0, 0});
+    Level level(std::move(d));
+    level.setExit({3, 0});
+    level.setMaxHealth(10);
+    level.setTimeLimit(10);
+    Shop shop;
+    shop.position = {1, 0};
+    shop.offers[0] = ShopOffer{5, 2, 2, 2};  // Time: amount 5, price 2, step 2, stock 2
+    shop.offers[1] = ShopOffer{6, 3, 0, 1};  // Health: amount 6, price 3, step 0, stock 1
+    level.addShop(shop);
+    level.setContents({2, 0}, TileContents{0, 0, 10});
+
+    State s = level.initialState();
+    s.gold = 10;
+    std::vector<float> near(kNearElements), far(kFarElements), nums(kNumberFeatures);
+    computeObservation(level, s, near.data(), far.data(), nums.data());
+
+    // shop_time_value = (5/2) / (5/2 + 1) = 5/7
+    checkNear(nearAt(near, 19, 0, 1), 5.0f / 7.0f, "near shop_time_value initial");
+    // shop_health_value = (6/3) / (6/3 + 1) = 2/3
+    checkNear(nearAt(near, 20, 0, 1), 2.0f / 3.0f, "near shop_health_value initial");
+    // far shop_count = 1 * 0.5 = 0.5
+    checkNear(farAt(far, 9, 0, 0), 0.5f, "far shop_count = 0.5");
+    // time_buyable_squashed = squashTime(2 * 5 = 10) = 10/40
+    checkNear(nums[11], 10.0f / 40.0f, "num[11] time_buyable_squashed");
+    checkNear(nums[12], 0.0f, "num[12] health_above_max = 0 at max");
+
+    // Step onto shop and buy Time once (timeLeft becomes 9 + 5 = 14 > timeLimit 10) and Health once (16 > max 10).
+    check(level.step(s, Direction::Right), "step onto shop");
+    check(level.buy(s, ShopItem::Time), "buy time");
+    check(level.buy(s, ShopItem::Health), "buy health");
+    check(s.timeLeft == 14 && s.health == 16, "bought time > limit and health > max");
+
+    computeObservation(level, s, near.data(), far.data(), nums.data());
+    // Next time price = 2 + 2 = 4 -> rate 5/4 -> value 5/9. Health sold out -> 0.
+    checkNear(nearAt(near, 19, 0, 0), 5.0f / 9.0f, "near shop_time_value after 1 buy");
+    checkNear(nearAt(near, 20, 0, 0), 0.0f, "near shop_health_value sold out");
+    checkNear(farAt(far, 9, 0, 0), 0.5f, "far shop_count still 0.5 (1 time left)");
+    checkNear(nums[2], 16.0f * 0.05f, "health_scaled unclipped above max");
+    checkNear(nums[3], 1.6f, "health_fraction unclipped > 1");
+    checkNear(nums[11], 5.0f / 35.0f, "time_buyable_squashed after 1 time buy");
+    checkNear(nums[12], 0.6f, "health_above_max = 0.6");
+    checkNear(nums[0], 14.0f / 44.0f, "time_left_squashed > timeLimit");
+    checkNear(nums[1], 0.014f, "time_left_scaled > timeLimit");
+
+    // Buy second time unit -> shop sold out -> far shop_count = 0.
+    check(level.buy(s, ShopItem::Time), "buy second time");
+    computeObservation(level, s, near.data(), far.data(), nums.data());
+    checkNear(nearAt(near, 19, 0, 0), 0.0f, "near shop_time_value sold out");
+    checkNear(farAt(far, 9, 0, 0), 0.0f, "far shop_count 0 when sold out");
+    checkNear(nums[11], 0.0f, "time_buyable_squashed 0 when sold out");
+
+    // BatchEnv ignores purchases on shop stages (same scores as plain stages with greedy actions).
+    std::vector<EvalEpisodeSpec> specsPlain{{static_cast<int>(Stage::Tiny), 5}};
+    std::vector<EvalEpisodeSpec> specsShop{{static_cast<int>(Stage::ShopTiny), 5}};
+    BatchEnv ePlain(1, 1, specsPlain), eShop(1, 1, specsShop);
+    std::vector<float> nA(kNearElements), fA(kFarElements), uA(kNumberFeatures);
+    std::vector<float> nB(kNearElements), fB(kFarElements), uB(kNumberFeatures);
+    std::vector<std::uint8_t> mA(kNumActions), mB(kNumActions);
+    ePlain.reset(nA.data(), fA.data(), uA.data(), mA.data());
+    eShop.reset(nB.data(), fB.data(), uB.data(), mB.data());
+    check(mA == mB, "BatchEnv shop_tiny mask matches tiny");
+    check(uA[10] == uB[10], "BatchEnv shop_tiny reward_scale matches tiny");
+}
+
 }  // namespace
 
 int main() {
     testVariedConditions();
     testTrainingLevelsDoNotRepeat();
     testObservationHandBuilt();
+    testShopObservationAndStages();
     testSafeSearchFromDefeatedMonster();
     testGreedyPlayer();
     testBatchEnvDeterminismAndInvariants();

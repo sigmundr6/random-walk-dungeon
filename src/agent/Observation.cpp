@@ -184,8 +184,17 @@ void LevelCache::build(const Level& level) {
     env.assign(tileCount, 0);
     encounter.assign(tileCount, 0);
     gold.assign(tileCount, 0);
+    shopAt.assign(tileCount, -1);
+    shops = level.shops();
     floorTiles.clear();
     floorTiles.reserve(tileCount / 2);
+
+    for (std::size_t s = 0; s < shops.size(); ++s) {
+        const Position sp = shops[s].position;
+        if (dungeon.isWalkable(sp)) {
+            shopAt[level.index(sp)] = static_cast<std::int8_t>(s);
+        }
+    }
 
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
@@ -250,6 +259,32 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
     farMinTime.fill(kUnreachableTime);
     farMaxSlack.fill(std::numeric_limits<std::int32_t>::min());
 
+    const bool hasShops = !cache.shops.empty();
+    std::int64_t buyableTimeTotal = 0;
+    if (hasShops) {
+        for (std::size_t s = 0; s < cache.shops.size(); ++s) {
+            const ShopOffer& offer = cache.shops[s].offers[static_cast<std::size_t>(ShopItem::Time)];
+            const int bought =
+                state.purchases[s * kShopItems + static_cast<std::size_t>(ShopItem::Time)];
+            if (bought < offer.stock) {
+                buyableTimeTotal += static_cast<std::int64_t>(offer.stock - bought) * offer.amount;
+            }
+        }
+    }
+
+    auto shopItemValue = [&](int shopIdx, ShopItem item) -> float {
+        const std::size_t itemIdx = static_cast<std::size_t>(item);
+        const ShopOffer& offer = cache.shops[static_cast<std::size_t>(shopIdx)].offers[itemIdx];
+        const int bought =
+            state.purchases[static_cast<std::size_t>(shopIdx) * kShopItems + itemIdx];
+        if (bought >= offer.stock) return 0.0f;
+        const std::int64_t price64 = static_cast<std::int64_t>(offer.price) +
+                                     static_cast<std::int64_t>(bought) * offer.priceStep;
+        if (price64 <= 0) return 0.0f;
+        const float rate = static_cast<float>(offer.amount) / static_cast<float>(price64);
+        return rate / (rate + 1.0f);
+    };
+
     std::int32_t reachableGoldTotal = 0;
 
     for (const std::int32_t idx : cache.floorTiles) {
@@ -269,6 +304,15 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
         const int potionHeal = encVal > 0 ? encVal : 0;
         const int remGold = isVis ? 0 : cache.gold[idx];
         const bool isExit = idx == cache.exitIdx;
+        const int shopIdx = hasShops ? static_cast<int>(cache.shopAt[static_cast<std::size_t>(idx)]) : -1;
+        bool shopHasStock = false;
+        if (shopIdx >= 0) {
+            const Shop& sh = cache.shops[static_cast<std::size_t>(shopIdx)];
+            const std::size_t base = static_cast<std::size_t>(shopIdx) * kShopItems;
+            shopHasStock =
+                (state.purchases[base] < sh.offers[0].stock) ||
+                (state.purchases[base + 1] < sh.offers[1].stock);
+        }
 
         if (hasSlack && slack >= 0) {
             reachableGoldTotal += remGold;
@@ -309,6 +353,9 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
             if (hasSlack && slack > farMaxSlack[cell]) {
                 farMaxSlack[cell] = slack;
             }
+            if (shopHasStock) {
+                farOut[9 * kFarPlane + cell] += 0.5f;
+            }
         }
 
         // Near view (25x25 centered on adventurer).
@@ -347,6 +394,10 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
             nearOut[16 * kNearPlane + ncell] = reachHere ? squashTime(dHere) : 1.0f;
             nearOut[17 * kNearPlane + ncell] = reachExit ? squashTime(dExit) : 1.0f;
             nearOut[18 * kNearPlane + ncell] = hasSlack ? signedSquash(slack) : -1.0f;
+            if (shopIdx >= 0) {
+                nearOut[19 * kNearPlane + ncell] = shopItemValue(shopIdx, ShopItem::Time);
+                nearOut[20 * kNearPlane + ncell] = shopItemValue(shopIdx, ShopItem::Health);
+            }
         }
     }
 
@@ -361,7 +412,7 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
             ms > std::numeric_limits<std::int32_t>::min() ? signedSquash(ms) : -1.0f;
     }
 
-    // Numbers (11).
+    // Numbers (kNumberFeatures).
     const std::int32_t playerDistToExit =
         (playerIdx >= 0 && cache.isFloor[playerIdx]) ? cache.distToExit[playerIdx]
                                                      : kUnreachableTime;
@@ -380,6 +431,15 @@ void ObservationBuilder::write(const LevelCache& cache, const State& state, floa
         cache.totalGold > 0 ? static_cast<float>(state.gold) / static_cast<float>(cache.totalGold)
                             : 0.0f;
     numbersOut[10] = std::sqrt(25.0f + static_cast<float>(cache.totalGold)) / kRewardScaleUnit;
+    const int buyableTimeClamped =
+        buyableTimeTotal > std::numeric_limits<int>::max()
+            ? std::numeric_limits<int>::max()
+            : static_cast<int>(buyableTimeTotal);
+    numbersOut[11] = squashTime(buyableTimeClamped);
+    numbersOut[12] = state.health > cache.maxHealth
+                         ? static_cast<float>(state.health - cache.maxHealth) /
+                               static_cast<float>(cache.maxHealth)
+                         : 0.0f;
 }
 
 void computeObservation(const Level& level, const State& state, float* nearOut, float* farOut,

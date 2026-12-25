@@ -96,6 +96,7 @@ DUNGEON_API void dungeon_dest_destroy(DungeonDestEnv* env);
 DUNGEON_API int dungeon_dest_set_stage_weights(DungeonDestEnv* env, const float* weights,
                                                int count);
 DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary);
+DUNGEON_API int dungeon_dest_set_shop_fraction(DungeonDestEnv* env, double fraction);
 
 DUNGEON_API int dungeon_dest_reset(DungeonDestEnv* env, float* near_out, float* far_out,
                                    float* numbers_out, uint8_t* mask_out, float* cand_out,
@@ -107,7 +108,10 @@ DUNGEON_API int dungeon_dest_step(DungeonDestEnv* env, const int32_t* actions, f
                                   float* reward_out, uint8_t* done_out, int32_t* score_out,
                                   int32_t* gold_out, int32_t* status_out, int32_t* moves_out,
                                   int32_t* decisions_out, uint64_t* seed_out, int32_t* stage_out,
-                                  int32_t* total_gold_out);
+                                  int32_t* total_gold_out, int32_t* time_units_bought_out,
+                                  int32_t* health_units_bought_out, int32_t* gold_spent_out,
+                                  int32_t* damage_taken_out, int32_t* final_health_out,
+                                  int32_t* guarded_gold_out);
 
 DUNGEON_API DungeonDestSearch* dungeon_search_create_train(
     int num_games, int num_threads, const DungeonSearchOptions* opts,
@@ -120,6 +124,7 @@ DUNGEON_API void dungeon_search_destroy(DungeonDestSearch* search);
 DUNGEON_API int dungeon_search_set_stage_weights(DungeonDestSearch* search,
                                                  const float* weights, int count);
 DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, int vary);
+DUNGEON_API int dungeon_search_set_shop_fraction(DungeonDestSearch* search, double fraction);
 DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search);
 
 DUNGEON_API int dungeon_search_advance(
@@ -138,7 +143,10 @@ DUNGEON_API int dungeon_search_advance(
     float* dec_near_out, float* dec_far_out, float* dec_numbers_out,
     uint8_t* dec_mask_out, float* dec_cand_out, float* dec_pair_out,
     int32_t* dec_cell_out, float* dec_policy_out, int32_t* dec_action_out,
-    int32_t* dec_gold_out, float* dec_scale_out);
+    int32_t* dec_gold_out, float* dec_scale_out,
+    int32_t* done_time_units_bought_out, int32_t* done_health_units_bought_out,
+    int32_t* done_gold_spent_out, int32_t* done_damage_taken_out,
+    int32_t* done_final_health_out, int32_t* done_guarded_gold_out);
 
 DUNGEON_API int64_t dungeon_search_total_net_evals(DungeonDestSearch* search);
 DUNGEON_API int64_t dungeon_search_total_decisions(DungeonDestSearch* search);

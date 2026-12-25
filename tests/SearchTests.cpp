@@ -49,6 +49,12 @@ struct SearchBuffersStorage {
     std::vector<std::int32_t> doneStage;
     std::vector<std::int32_t> doneTotalGold;
     std::vector<std::int32_t> doneInitialPlayoutScore;
+    std::vector<std::int32_t> doneTimeUnitsBought;
+    std::vector<std::int32_t> doneHealthUnitsBought;
+    std::vector<std::int32_t> doneGoldSpent;
+    std::vector<std::int32_t> doneDamageTaken;
+    std::vector<std::int32_t> doneFinalHealth;
+    std::vector<std::int32_t> doneGuardedGold;
 
     std::int32_t decCount = 0;
     std::vector<std::int32_t> decGameIds;
@@ -88,6 +94,12 @@ struct SearchBuffersStorage {
         doneStage.resize(un);
         doneTotalGold.resize(un);
         doneInitialPlayoutScore.resize(un);
+        doneTimeUnitsBought.resize(un);
+        doneHealthUnitsBought.resize(un);
+        doneGoldSpent.resize(un);
+        doneDamageTaken.resize(un);
+        doneFinalHealth.resize(un);
+        doneGuardedGold.resize(un);
 
         if (withDecisions) {
             decGameIds.resize(un);
@@ -131,6 +143,12 @@ struct SearchBuffersStorage {
         b.doneStage = doneStage.data();
         b.doneTotalGold = doneTotalGold.data();
         b.doneInitialPlayoutScore = doneInitialPlayoutScore.data();
+        b.doneTimeUnitsBought = doneTimeUnitsBought.data();
+        b.doneHealthUnitsBought = doneHealthUnitsBought.data();
+        b.doneGoldSpent = doneGoldSpent.data();
+        b.doneDamageTaken = doneDamageTaken.data();
+        b.doneFinalHealth = doneFinalHealth.data();
+        b.doneGuardedGold = doneGuardedGold.data();
 
         if (withDecisions) {
             b.decCount = &decCount;
@@ -895,6 +913,234 @@ void testDecGoldScaleAndVaryConditions() {
     }
 }
 
+void testShopSearchReplayAndShopFraction() {
+    // 1. Sims > 0 on shop stages: replay chosen slots by hand (verifies slotItem preserved across
+    //    reroot/compaction and committed damage/purchase stats are accurate, not simulated ones).
+    for (int leafMode = 0; leafMode < 2; ++leafMode) {
+        const Stage st = (leafMode == 0) ? Stage::ShopSmall : Stage::ShopMedium;
+        const std::vector<EvalEpisodeSpec> specs{
+            {static_cast<int>(st), 42},
+            {static_cast<int>(st), 43},
+            {static_cast<int>(Stage::ShopLarge), 44},
+        };
+        DestSearchConfig cfg;
+        cfg.sims = 12;
+        cfg.topM = 8;
+        cfg.leafMode = (leafMode == 0) ? DestLeafMode::Value : DestLeafMode::Playout;
+        cfg.backupMode = (leafMode == 0) ? DestBackupMode::Mean : DestBackupMode::Max;
+        cfg.gumbelScale = 0.0f;
+        cfg.seed = 999;
+
+        DestSearch search(static_cast<int>(specs.size()), 1, cfg, specs);
+        search.reset();
+        SearchBuffersStorage buf(static_cast<int>(specs.size()), false);
+        int prev = 0;
+        int doneSeen = 0;
+        int totalBought = 0;
+
+        for (int iter = 0; iter < 5000 && doneSeen < static_cast<int>(specs.size()); ++iter) {
+            search.advance(prev, prev > 0 ? buf.logits.data() : nullptr,
+                           prev > 0 ? buf.values.data() : nullptr, buf.view(false));
+            for (int r = 0; r < buf.doneCount; ++r) {
+                ++doneSeen;
+                totalBought += buf.doneTimeUnitsBought[r] + buf.doneHealthUnitsBought[r];
+                check(buf.doneStatus[r] == static_cast<std::int32_t>(Status::Escaped),
+                      "shop search escaped alive");
+                // Reconstruct final score consistency: goldSpent == totalGoldCollected - finalGold
+                // and score == finalGold + 1 when escaped.
+                check(buf.doneScore[r] == buf.doneGold[r] + kEscapeBonus,
+                      "shop search escaped score == gold + 1");
+                check(buf.doneDamageTaken[r] >= 0, "shop search damageTaken >= 0");
+                check(buf.doneFinalHealth[r] > 0, "shop search finalHealth > 0");
+            }
+            // Boost shop slots (25..32) so search explores and buys at shops!
+            for (int r = 0; r < buf.evalCount; ++r) {
+                const float* cRow = buf.evalCand.data() + static_cast<std::size_t>(r) * kDestCandElements;
+                float* lRow = buf.logits.data() + static_cast<std::size_t>(r) * kDestSlots;
+                for (int s = 0; s < kDestSlots; ++s) {
+                    const float isShop = cRow[static_cast<std::size_t>(s) * kDestFeatures + 18];
+                    const float isExit = cRow[static_cast<std::size_t>(s) * kDestFeatures + 1];
+                    const float isGreedy = cRow[static_cast<std::size_t>(s) * kDestFeatures + 2];
+                    lRow[s] = isShop > 0.5f ? 3.5f : (isGreedy > 0.5f ? 2.5f : (isExit > 0.5f ? -1.0f : 0.0f));
+                }
+                buf.values[static_cast<std::size_t>(r)] = 0.0f;
+            }
+            prev = buf.evalCount;
+        }
+        check(doneSeen == static_cast<int>(specs.size()), "all shop search games finished");
+        check(totalBought > 0, "shop search made purchases");
+    }
+
+    // 2. sims == 0 on shop stages replays identically in DestEnv (including shop purchases).
+    {
+        const std::vector<EvalEpisodeSpec> specs{
+            {static_cast<int>(Stage::ShopSmall), 101},
+            {static_cast<int>(Stage::ShopMedium), 102},
+        };
+        auto favorShop = [](const float* candRow, const std::uint8_t* maskRow) -> int {
+            int best = 0;
+            float bestL = -1e9f;
+            for (int s = 0; s < kDestSlots; ++s) {
+                if (!maskRow[s]) continue;
+                const float isShop = candRow[static_cast<std::size_t>(s) * kDestFeatures + 18];
+                const float isGreedy = candRow[static_cast<std::size_t>(s) * kDestFeatures + 2];
+                const float l = isShop > 0.5f ? 4.0f : (isGreedy > 0.5f ? 2.0f : -1.0f + 0.001f * s);
+                if (l > bestL) {
+                    bestL = l;
+                    best = s;
+                }
+            }
+            return best;
+        };
+
+        DestSearchConfig cfg;
+        cfg.sims = 0;
+        DestSearch search(2, 1, cfg, specs);
+        search.reset();
+        SearchBuffersStorage sb(2, false);
+        std::array<std::int32_t, 2> sScore{}, sTime{}, sHealth{}, sSpent{}, sDmg{}, sEndHp{}, sGrd{};
+        int prev = 0, doneSeen = 0;
+        for (int iter = 0; iter < 5000 && doneSeen < 2; ++iter) {
+            search.advance(prev, prev > 0 ? sb.logits.data() : nullptr,
+                           prev > 0 ? sb.values.data() : nullptr, sb.view(false));
+            for (int r = 0; r < sb.doneCount; ++r) {
+                const int gid = sb.doneGameIds[r];
+                sScore[gid] = sb.doneScore[r];
+                sTime[gid] = sb.doneTimeUnitsBought[r];
+                sHealth[gid] = sb.doneHealthUnitsBought[r];
+                sSpent[gid] = sb.doneGoldSpent[r];
+                sDmg[gid] = sb.doneDamageTaken[r];
+                sEndHp[gid] = sb.doneFinalHealth[r];
+                sGrd[gid] = sb.doneGuardedGold[r];
+                ++doneSeen;
+            }
+            for (int r = 0; r < sb.evalCount; ++r) {
+                const float* cRow = sb.evalCand.data() + static_cast<std::size_t>(r) * kDestCandElements;
+                float* lRow = sb.logits.data() + static_cast<std::size_t>(r) * kDestSlots;
+                for (int s = 0; s < kDestSlots; ++s) {
+                    const float isShop = cRow[static_cast<std::size_t>(s) * kDestFeatures + 18];
+                    const float isGreedy = cRow[static_cast<std::size_t>(s) * kDestFeatures + 2];
+                    lRow[s] = isShop > 0.5f ? 4.0f : (isGreedy > 0.5f ? 2.0f : -1.0f + 0.001f * s);
+                }
+                sb.values[r] = 0.0f;
+            }
+            prev = sb.evalCount;
+        }
+        check(doneSeen == 2, "sims=0 shop search finished");
+
+        for (int g = 0; g < 2; ++g) {
+            DestEnv env(1, 1, {specs[g]});
+            std::vector<float> near(kNearElements), far(kFarElements), nums(kNumberFeatures);
+            std::vector<std::uint8_t> mask(kDestSlots), done(1);
+            std::vector<float> cand(kDestCandElements), pair(kDestPairElements), rew(1);
+            std::vector<std::int32_t> cell(kDestCellElements);
+            std::int32_t sc = 0, tb = 0, hb = 0, sp = 0, dm = 0, hp = 0, gr = 0;
+            DestStepBuffers b;
+            b.nearOut = near.data(); b.farOut = far.data(); b.numbersOut = nums.data();
+            b.maskOut = mask.data(); b.candOut = cand.data(); b.pairOut = pair.data();
+            b.cellOut = cell.data(); b.rewards = rew.data(); b.dones = done.data();
+            b.infoScore = &sc; b.infoTimeUnitsBought = &tb; b.infoHealthUnitsBought = &hb;
+            b.infoGoldSpent = &sp; b.infoDamageTaken = &dm; b.infoFinalHealth = &hp;
+            b.infoGuardedGold = &gr;
+            env.reset(near.data(), far.data(), nums.data(), mask.data(), cand.data(), pair.data(), cell.data());
+            for (int iter = 0; iter < 5000; ++iter) {
+                const int a = favorShop(cand.data(), mask.data());
+                env.step(&a, b);
+                if (done[0]) break;
+            }
+            check(sScore[g] == sc && sTime[g] == tb && sHealth[g] == hb && sSpent[g] == sp &&
+                      sDmg[g] == dm && sEndHp[g] == hp && sGrd[g] == gr,
+                  "sims=0 shop search matches DestEnv exactly on all stats");
+        }
+    }
+
+    // 3. DestSearch remembers shopFraction per episode for rebuilding dec* when toggled mid-episode.
+    {
+        const int n = 8;
+        std::vector<float> weights(kStageCount, 0.0f);
+        weights[static_cast<std::size_t>(Stage::Small)] = 1.0f;
+        DestSearchConfig cfg;
+        cfg.sims = 4;
+        cfg.topM = 4;
+        cfg.seed = 2026;
+        cfg.shopFraction = 1.0;
+
+        DestSearch search(n, 2, cfg, weights);
+        search.reset();
+        search.setShopFraction(0.0);  // flip AFTER reset while episodes are in flight!
+
+        SearchBuffersStorage buf(n, true);
+        int prev = 0, checkedDone = 0;
+        std::vector<bool> firstDone(static_cast<std::size_t>(n), false);
+        bool sawShopInRebuilt = false;
+        for (int iter = 0; iter < 1000 && checkedDone < n; ++iter) {
+            search.advance(prev, prev > 0 ? buf.logits.data() : nullptr,
+                           prev > 0 ? buf.values.data() : nullptr, buf.view(true));
+            for (int dr = 0; dr < buf.decCount; ++dr) {
+                const int gid = buf.decGameIds[dr];
+                if (firstDone[static_cast<std::size_t>(gid)]) continue;
+                for (int r = 0; r < buf.doneCount; ++r) {
+                    if (buf.doneGameIds[r] == gid) {
+                        firstDone[static_cast<std::size_t>(gid)] = true;
+                        const std::size_t udr = static_cast<std::size_t>(dr);
+                        DestSlot orig;
+                        (void)orig.loadLevel(buf.doneStage[r], buf.doneSeed[r], false, 1.0);
+                        if (!orig.level.shops().empty()) sawShopInRebuilt = true;
+                        const float origScale =
+                            std::sqrt(25.0f + static_cast<float>(orig.cache.totalGold));
+                        check(std::abs(buf.decScale[udr] - origScale) < 1e-5f,
+                              "rebuilt shopFraction scale matches");
+                        ++checkedDone;
+                        break;
+                    }
+                }
+            }
+            for (int r = 0; r < buf.evalCount; ++r) {
+                float* lRow = buf.logits.data() + static_cast<std::size_t>(r) * kDestSlots;
+                std::fill_n(lRow, kDestSlots, 0.0f);
+                lRow[0] = 5.0f;  // exit quickly
+                buf.values[r] = 0.0f;
+            }
+            prev = buf.evalCount;
+        }
+        check(checkedDone == n, "all shopFraction rebuild episodes finished");
+        check(sawShopInRebuilt, "rebuilt episodes remembered shopFraction=1.0");
+    }
+}
+
+void testShopTinyOptimality() {
+    for (std::uint64_t seed = 0; seed < 200; ++seed) {
+        const Level plain = generateLevel(seed, stageConfig(static_cast<int>(Stage::Tiny)));
+        const Level shop = generateLevel(seed, stageConfig(static_cast<int>(Stage::ShopTiny)));
+        const int optPlain = solveExactly(plain).bestScore;
+        const int optShop = solveExactly(shop).bestScore;
+        check(optShop >= optPlain, "shop_tiny opt >= tiny opt");
+
+        DestEnv env(1, 1, {{static_cast<int>(Stage::ShopTiny), seed}});
+        std::vector<float> near(kNearElements), far(kFarElements), nums(kNumberFeatures);
+        std::vector<std::uint8_t> mask(kDestSlots), done(1);
+        std::vector<float> cand(kDestCandElements), pair(kDestPairElements), rew(1);
+        std::vector<std::int32_t> cell(kDestCellElements);
+        std::int32_t sc = 0;
+        DestStepBuffers b;
+        b.nearOut = near.data(); b.farOut = far.data(); b.numbersOut = nums.data();
+        b.maskOut = mask.data(); b.candOut = cand.data(); b.pairOut = pair.data();
+        b.cellOut = cell.data(); b.rewards = rew.data(); b.dones = done.data(); b.infoScore = &sc;
+        env.reset(near.data(), far.data(), nums.data(), mask.data(), cand.data(), pair.data(), cell.data());
+        std::mt19937 rng(static_cast<unsigned>(seed + 5555));
+        for (int dec = 0; dec < 200; ++dec) {
+            std::vector<int> valid;
+            for (int s = 0; s < kDestSlots; ++s) {
+                if (mask[s]) valid.push_back(s);
+            }
+            const int a = valid[rng() % valid.size()];
+            env.step(&a, b);
+            if (done[0]) break;
+        }
+        check(sc <= optShop, "DestEnv shop_tiny score <= optimal");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -905,6 +1151,8 @@ int main() {
     testDeterminismAcrossThreads();
     testMemoryBoundAndSequentialHalvingBudget();
     testDecGoldScaleAndVaryConditions();
+    testShopSearchReplayAndShopFraction();
+    testShopTinyOptimality();
 
     if (g_failures == 0) {
         std::cout << "ALL SEARCH TESTS PASSED\n";

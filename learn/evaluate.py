@@ -242,7 +242,7 @@ def _fmt_opt(val: float | None, pct: bool = False) -> str:
 
 def print_table(results: Sequence[dict[str, Any]]) -> None:
     header = (
-        f"{'stage':<7} {'n':>5} {'score':>7} {'greedy':>7} {'sum/g':>6} {'diff+/-SE':>13} "
+        f"{'stage':<11} {'n':>5} {'score':>7} {'greedy':>7} {'sum/g':>6} {'diff+/-SE':>13} "
         f"{'opt':>6} {'%opt':>6} {'W/T/L%':>14} {'esc%':>6} {'die%':>6} {'col%':>6} {'gold%':>6} {'moves':>6}"
     )
     print(header)
@@ -252,12 +252,25 @@ def print_table(results: Sequence[dict[str, Any]]) -> None:
         diff_str = f"{r['diff_mean']:+.2f}+/-{r['diff_se']:.2f}"
         ratio_str = f"{r['ratio_sum']:.3f}" if not math.isnan(r["ratio_sum"]) else "-"
         print(
-            f"{r['stage']:<7} {r['levels']:>5d} {r['mean_score']:>7.2f} {r['greedy_mean']:>7.2f} "
+            f"{r['stage']:<11} {r['levels']:>5d} {r['mean_score']:>7.2f} {r['greedy_mean']:>7.2f} "
             f"{ratio_str:>6} {diff_str:>13} {_fmt_opt(r['optimal_mean']):>6} "
             f"{_fmt_opt(r['opt_share'], pct=True):>6} {wtl:>14} "
             f"{r['escape_rate']*100:>5.1f}% {r['death_rate']*100:>5.1f}% "
             f"{r['collapse_rate']*100:>5.1f}% {r['gold_share']*100:>5.1f}% {r['mean_moves']:>6.1f}"
         )
+    if results and "time_units" in results[0]:
+        s_header = (
+            f"{'stage':<11} {'t_buy':>6} {'h_buy':>6} {'bought%':>8} "
+            f"{'spent':>7} {'dmg':>6} {'end_hp':>7} {'grd_g':>7}"
+        )
+        print("\nShop / survival stats:\n" + s_header)
+        print("-" * len(s_header))
+        for r in results:
+            print(
+                f"{r['stage']:<11} {r['time_units']:>6.2f} {r['health_units']:>6.2f} "
+                f"{r['bought_share']*100:>7.1f}% {r['gold_spent']:>7.2f} "
+                f"{r['damage_taken']:>6.2f} {r['final_health']:>7.2f} {r['guarded_gold']:>7.2f}"
+            )
 
 
 def write_csv(results: Sequence[dict[str, Any]], path: str | Path) -> None:

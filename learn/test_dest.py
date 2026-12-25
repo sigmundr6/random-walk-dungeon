@@ -14,7 +14,7 @@ import torch
 import dest_env
 import dungeon_env
 from dest_model import DestNet
-from evaluate_dest import evaluate_dest_stage
+from evaluate_dest import build_dest_model_from_checkpoint, evaluate_dest_stage
 from model import DungeonNet, masked_log_probs
 from ppo import (
     atomic_torch_save,
@@ -334,6 +334,115 @@ def test_evaluate_greedy_matches_batch() -> None:
     print("  [ok] evaluate_dest.py --policy greedy matches dungeon_greedy_scores_batch")
 
 
+def test_dest_grow_from() -> None:
+    set_global_seeds(505)
+    old_near = list(dest_env.NEAR_CHANNEL_NAMES[:-2])
+    old_far = list(dest_env.FAR_CHANNEL_NAMES[:-1])
+    old_num = list(dest_env.NUMBER_NAMES[:-2])
+    old_cand = list(dest_env.DEST_FEATURE_NAMES[:-6])
+
+    base_small_cfg = DungeonNet(
+        near_channels=len(old_near),
+        far_channels=len(old_far),
+        num_features=len(old_num),
+        near_channel_names=old_near,
+        far_channel_names=old_far,
+        number_names=old_num,
+    ).config_dict()
+    small = DestNet(
+        base_config=base_small_cfg,
+        num_slots=dest_env.DEST_SLOTS,
+        num_cand_features=len(old_cand),
+        cand_feature_names=old_cand,
+    )
+    small.eval()
+    ckpt = {
+        "model": small.state_dict(),
+        "model_config": small.config_dict(),
+        **small.names_dict(),
+    }
+
+    grown = build_dest_model_from_checkpoint(ckpt, device=torch.device("cpu"))
+    grown.eval()
+
+    bsz = 4
+    near = torch.zeros(bsz, dest_env.NEAR_CHANNELS, dest_env.NEAR_SIZE, dest_env.NEAR_SIZE)
+    far = torch.zeros(bsz, dest_env.FAR_CHANNELS, dest_env.FAR_SIZE, dest_env.FAR_SIZE)
+    nums = torch.zeros(bsz, dest_env.NUM_FEATURES)
+    cand = torch.zeros(bsz, dest_env.DEST_SLOTS, dest_env.DEST_FEATURES)
+    pair = torch.rand(bsz, dest_env.DEST_SLOTS, dest_env.DEST_SLOTS)
+    mask = torch.ones(bsz, dest_env.DEST_SLOTS, dtype=torch.bool)
+    cell = torch.full((bsz, dest_env.DEST_SLOTS, 2), -1, dtype=torch.int32)
+    cell[:, 0, 0] = 0
+    cell[:, 0, 1] = 0
+
+    near[:, : len(old_near)] = torch.randn(bsz, len(old_near), dest_env.NEAR_SIZE, dest_env.NEAR_SIZE)
+    far[:, : len(old_far)] = torch.randn(bsz, len(old_far), dest_env.FAR_SIZE, dest_env.FAR_SIZE)
+    nums[:, : len(old_num)] = torch.randn(bsz, len(old_num))
+    cand[:, :, : len(old_cand)] = torch.randn(bsz, dest_env.DEST_SLOTS, len(old_cand))
+    # Fill newly added channels/features with garbage to prove zero weights ignore them completely.
+    near[:, len(old_near) :] = 999.0
+    far[:, len(old_far) :] = 999.0
+    nums[:, len(old_num) :] = 999.0
+    cand[:, :, len(old_cand) :] = 999.0
+
+    with torch.no_grad():
+        l0, v0 = small(
+            near[:, : len(old_near)],
+            far[:, : len(old_far)],
+            nums[:, : len(old_num)],
+            mask,
+            cand[:, :, : len(old_cand)],
+            pair,
+            cell,
+        )
+        l1, v1 = grown(near, far, nums, mask, cand, pair, cell)
+    assert torch.allclose(l0, l1, atol=1e-6), f"grown logits mismatch: {(l0-l1).abs().max()}"
+    assert torch.allclose(v0, v1, atol=1e-6), f"grown value mismatch: {(v0-v1).abs().max()}"
+    assert torch.all(grown.token_fc1.weight[:, len(old_cand) : dest_env.DEST_FEATURES] == 0.0)
+
+    # allow_grow=False must reject mismatched checkpoints clearly.
+    try:
+        build_dest_model_from_checkpoint(ckpt, device=torch.device("cpu"), allow_grow=False)
+        raise AssertionError("Expected ValueError when allow_grow=False on old checkpoint")
+    except ValueError as e:
+        assert "do not match" in str(e)
+    print("  [ok] DestNet.grow_from and build_dest_model_from_checkpoint auto-grow")
+
+
+def test_shop_stages_and_per_level_csv() -> None:
+    with dest_env.DestEnv.train(4, num_threads=2, seed=7, stage_weights=[0, 0, 1, 0, 0]) as env:
+        env.set_shop_fraction(0.7)
+        env.reset()
+        env.set_shop_fraction(0.0)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        per_csv = Path(tmp) / "per_level.csv"
+        eval_script = Path(__file__).resolve().parent / "evaluate_dest.py"
+        subprocess.run(
+            [
+                sys.executable,
+                str(eval_script),
+                "--policy",
+                "greedy",
+                "--stages",
+                "shop_tiny",
+                "shop_full",
+                "--levels",
+                "8",
+                "--per-level-csv",
+                str(per_csv),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = per_csv.read_text(encoding="utf-8").strip().splitlines()
+        assert lines[0] == "stage,seed,score,greedy,time_units,health_units,gold_spent,damage_taken,final_health,guarded_gold"
+        assert len(lines) == 1 + 16
+    print("  [ok] shop stages, set_shop_fraction, and --per-level-csv")
+
+
 def main() -> int:
     print("Running test_dest.py...")
     test_shapes_and_names()
@@ -342,6 +451,8 @@ def main() -> int:
     test_permutation_equivariance_and_mask_invariance()
     test_ppo_update_microbatch_and_resume()
     test_evaluate_greedy_matches_batch()
+    test_dest_grow_from()
+    test_shop_stages_and_per_level_csv()
     print("All test_dest.py tests passed.")
     return 0
 

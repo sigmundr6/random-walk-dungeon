@@ -549,6 +549,11 @@ class SearchTrainer:
         t_copy = 0.0
         new_rows = 0
         episodes_finished = 0
+        units_bought_sum = 0
+        time_units_sum = 0
+        health_units_sum = 0
+        gold_spent_sum = 0
+        bought_episodes = 0
         net_evals_start = search.total_net_evals
         raw_decs_start = search.total_decisions
 
@@ -576,6 +581,9 @@ class SearchTrainer:
                 moves = search.done_moves[:done_c]
                 ep_decs = search.done_decisions[:done_c]
                 stages = search.done_stage[:done_c]
+                t_bought = search.done_time_units_bought[:done_c]
+                h_bought = search.done_health_units_bought[:done_c]
+                g_spent = search.done_gold_spent[:done_c]
                 for r in range(done_c):
                     gid = int(gids[r])
                     plist = pending_by_game[gid]
@@ -587,6 +595,15 @@ class SearchTrainer:
                         )
                     st = int(stages[r])
                     sc = int(scores[r])
+                    tb = int(t_bought[r])
+                    hb = int(h_bought[r])
+                    gs = int(g_spent[r])
+                    time_units_sum += tb
+                    health_units_sum += hb
+                    units_bought_sum += tb + hb
+                    gold_spent_sum += gs
+                    if tb + hb > 0:
+                        bought_episodes += 1
                     ring.push_from_pool(pool, plist, done_score=sc, done_stage=st)
                     pool.free_many(plist)
                     pending_by_game[gid] = []
@@ -608,9 +625,15 @@ class SearchTrainer:
         evals_per_dec = (
             float(delta_evals) / float(delta_raw_decs) if delta_raw_decs > 0 else 0.0
         )
+        ep_denom = max(1, episodes_finished)
         return {
             "new_rows": float(new_rows),
             "episodes_finished": float(episodes_finished),
+            "units_bought": float(units_bought_sum) / ep_denom if episodes_finished > 0 else 0.0,
+            "time_units_bought": float(time_units_sum) / ep_denom if episodes_finished > 0 else 0.0,
+            "health_units_bought": float(health_units_sum) / ep_denom if episodes_finished > 0 else 0.0,
+            "gold_spent": float(gold_spent_sum) / ep_denom if episodes_finished > 0 else 0.0,
+            "bought_share": float(bought_episodes) / ep_denom if episodes_finished > 0 else 0.0,
             "t_env": t_env,
             "t_inf": t_inf,
             "t_copy": t_copy,
@@ -838,6 +861,11 @@ def build_log_fieldnames() -> list[str]:
         "window_size",
         "window_cap",
         "pending_used",
+        "units_bought",
+        "time_units_bought",
+        "health_units_bought",
+        "gold_spent",
+        "bought_share",
     ]
     for s in BASE_STAGE_NAMES:
         fields.append(f"win_share_{s}")
@@ -930,6 +958,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Give each training dungeon its own time limit and danger",
     )
     p.add_argument(
+        "--shop-fraction",
+        type=float,
+        default=0.0,
+        help="Probability of enabling shops on each training episode (default: 0.0)",
+    )
+    p.add_argument(
         "--eval-stages",
         nargs="+",
         default=list(BASE_STAGE_NAMES),
@@ -956,6 +990,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.min_window > args.window:
         raise ValueError(f"--min-window ({args.min_window}) cannot exceed --window ({args.window})")
+    if not (0.0 <= args.shop_fraction <= 1.0):
+        raise ValueError(f"--shop-fraction must be in [0, 1], got {args.shop_fraction}")
 
     if args.run_dir:
         run_dir = Path(args.run_dir)
@@ -997,7 +1033,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if ckpt is not None:
         model = build_dest_model_from_checkpoint(
-            ckpt, device=torch.device("cpu"), channels_last=False
+            ckpt, device=torch.device("cpu"), channels_last=False, allow_grow=False
         )
     else:
         init_path = Path(args.init)
@@ -1007,7 +1043,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise FileNotFoundError(f"Initial checkpoint not found: {args.init}")
         init_ckpt = load_checkpoint(init_path, device="cpu")
         model = build_dest_model_from_checkpoint(
-            init_ckpt, device=torch.device("cpu"), channels_last=False
+            init_ckpt, device=torch.device("cpu"), channels_last=False, allow_grow=True
         )
         print(f"Loaded initial model from {init_path}", flush=True)
 
@@ -1104,7 +1140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     log_fields = build_log_fieldnames()
-    eval_fields = build_eval_fieldnames()
+    eval_fields = build_eval_fieldnames(args.eval_stages)
     log_file, log_writer = _open_csv_append(log_csv_path, log_fields)
     eval_file, eval_writer = _open_csv_append(eval_csv_path, eval_fields)
 
@@ -1163,6 +1199,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             num_threads=args.num_threads,
             stage_weights=args.stage_weights,
         ) as search:
+            if args.shop_fraction > 0.0:
+                search.set_shop_fraction(args.shop_fraction)
             search.reset()
             trainer.reset_pending_eval()
             pending_by_game: list[list[int]] = [[] for _ in range(args.num_games)]
@@ -1276,6 +1314,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "window_size": ring.size,
                     "window_cap": ring.capacity,
                     "pending_used": pool.used,
+                    "units_bought": f"{col_stats['units_bought']:.3f}",
+                    "time_units_bought": f"{col_stats['time_units_bought']:.3f}",
+                    "health_units_bought": f"{col_stats['health_units_bought']:.3f}",
+                    "gold_spent": f"{col_stats['gold_spent']:.2f}",
+                    "bought_share": f"{col_stats['bought_share']:.3f}",
                 }
                 for i, s in enumerate(BASE_STAGE_NAMES):
                     row[f"win_share_{s}"] = f"{win_shares[i]:.3f}"
@@ -1300,12 +1343,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                 else:
                     loss_txt = f"[warmup {ring.size:,}/{args.min_window:,}]"
+                buy_txt = ""
+                if args.shop_fraction > 0.0:
+                    buy_txt = (
+                        f" | buy {col_stats['units_bought']:.2f}"
+                        f"({col_stats['bought_share']*100:.0f}%)"
+                    )
                 print(
                     f"it {iteration:4d} | {total_decisions:9,d} (+{new_rows:5d}) | {dps:6,.0f} dps "
                     f"(env {col_stats['t_env']:.2f} inf {col_stats['t_inf']:.2f} "
                     f"cp {t_copy:.2f} upd {t_upd:.2f} e/d {col_stats['evals_per_dec']:.1f}) | "
                     f"{loss_txt} | lr {lr:.2e} win {ring.size:,}/{ring.capacity:,} "
-                    f"w[{win_share_txt}] | {' '.join(active_parts)}",
+                    f"w[{win_share_txt}]{buy_txt} | {' '.join(active_parts)}",
                     flush=True,
                 )
 
