@@ -26,6 +26,7 @@ Level::Level(Dungeon dungeon) : dungeon_(std::move(dungeon)), start_(dungeon_.sp
     const std::size_t count = static_cast<std::size_t>(dungeon_.width()) * dungeon_.height();
     contents_.resize(count);
     travelTimes_.assign(count, {kImpassable, kImpassable, kImpassable, kImpassable});
+    shopAt_.assign(count, -1);
 
     for (int y = 0; y < dungeon_.height(); ++y) {
         for (int x = 0; x < dungeon_.width(); ++x) {
@@ -56,6 +57,10 @@ int Level::travelTime(Position from, Direction d) const {
     return travelTimes_[index(from)][directionIndex(d)];
 }
 
+int Level::shopAt(Position p) const {
+    return dungeon_.contains(p) ? static_cast<int>(shopAt_[index(p)]) : -1;
+}
+
 void Level::setContents(Position p, TileContents c) {
     if (c.gold < 0) {
         throw std::invalid_argument("Tile gold cannot be negative");
@@ -65,6 +70,9 @@ void Level::setContents(Position p, TileContents c) {
     }
     if (c != kEmptyContents && (p == start_ || p == exit_)) {
         throw std::invalid_argument("Start and exit tiles must have empty contents");
+    }
+    if (c != kEmptyContents && shopAt_[index(p)] != -1) {
+        throw std::invalid_argument("Shop tiles must have empty contents");
     }
     contents_[index(p)] = c;
 }
@@ -86,6 +94,9 @@ void Level::setExit(Position p) {
     if (p == start_) {
         throw std::invalid_argument("Exit cannot be the start tile");
     }
+    if (shopAt_[index(p)] != -1) {
+        throw std::invalid_argument("Exit cannot be placed on a shop tile");
+    }
     exit_ = p;
     contents_[index(p)] = kEmptyContents;
 }
@@ -104,6 +115,43 @@ void Level::setTimeLimit(int t) {
     timeLimit_ = t;
 }
 
+void Level::addShop(Shop shop) {
+    if (!dungeon_.isWalkable(shop.position)) {
+        throw std::invalid_argument("Shop must be placed on a floor tile");
+    }
+    if (shop.position == start_ || shop.position == exit_) {
+        throw std::invalid_argument("Shop cannot be placed on the start or exit tile");
+    }
+    const std::size_t idx = index(shop.position);
+    if (contents_[idx] != kEmptyContents) {
+        throw std::invalid_argument("Shop tile must have empty contents");
+    }
+    if (shopAt_[idx] != -1) {
+        throw std::invalid_argument("Tile already has a shop");
+    }
+    if (shops_.size() >= static_cast<std::size_t>(kMaxShops)) {
+        throw std::invalid_argument("Maximum number of shops reached");
+    }
+    for (const ShopOffer& offer : shop.offers) {
+        if (offer.stock < 0 || offer.stock > 8) {
+            throw std::invalid_argument("Shop offer stock must be in [0, 8]");
+        }
+        if (offer.stock > 0) {
+            if (offer.amount < 1) {
+                throw std::invalid_argument("Shop offer amount must be at least 1");
+            }
+            if (offer.price < 1) {
+                throw std::invalid_argument("Shop offer price must be at least 1");
+            }
+            if (offer.priceStep < 0) {
+                throw std::invalid_argument("Shop offer priceStep cannot be negative");
+            }
+        }
+    }
+    shopAt_[idx] = static_cast<std::int8_t>(shops_.size());
+    shops_.push_back(shop);
+}
+
 State Level::initialState() const {
     State s;
     s.position = start_;
@@ -115,6 +163,7 @@ State Level::initialState() const {
     if (dungeon_.contains(start_)) {
         s.visited[index(start_)] = true;
     }
+    s.purchases.fill(0);
     return s;
 }
 
@@ -152,13 +201,11 @@ bool Level::step(State& s, Direction d) const {
     }
 
     auto applyHealth = [&](int delta) {
-        const std::int64_t next = static_cast<std::int64_t>(s.health) + delta;
-        if (next <= 0) {
-            s.health = 0;
+        s.health = applyHealthChange(s.health, delta, maxHealth_);
+        if (s.health <= 0) {
             s.status = Status::Dead;
             return false;
         }
-        s.health = next > maxHealth_ ? maxHealth_ : static_cast<int>(next);
         return true;
     };
 
@@ -182,6 +229,54 @@ bool Level::step(State& s, Direction d) const {
     if (!hasMove) {
         s.timeLeft = 0;
         s.status = Status::Collapsed;
+    }
+    return true;
+}
+
+int Level::nextPrice(const State& s, int shop, ShopItem item) const {
+    if (shop < 0 || static_cast<std::size_t>(shop) >= shops_.size()) return 0;
+    const int itemIdx = static_cast<int>(item);
+    if (itemIdx < 0 || itemIdx >= kShopItems) return 0;
+    const ShopOffer& offer =
+        shops_[static_cast<std::size_t>(shop)].offers[static_cast<std::size_t>(itemIdx)];
+    const int bought = s.purchases[static_cast<std::size_t>(shop * kShopItems + itemIdx)];
+    if (bought >= offer.stock) return 0;
+    const std::int64_t price = static_cast<std::int64_t>(offer.price) +
+                               static_cast<std::int64_t>(bought) * offer.priceStep;
+    return price > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+                                                   : static_cast<int>(price);
+}
+
+bool Level::canBuy(const State& s, ShopItem item) const {
+    if (s.status != Status::Exploring) return false;
+    const int shop = shopAt(s.position);
+    if (shop < 0) return false;
+    const int itemIdx = static_cast<int>(item);
+    if (itemIdx < 0 || itemIdx >= kShopItems) return false;
+    const ShopOffer& offer =
+        shops_[static_cast<std::size_t>(shop)].offers[static_cast<std::size_t>(itemIdx)];
+    const int bought = s.purchases[static_cast<std::size_t>(shop * kShopItems + itemIdx)];
+    if (bought >= offer.stock) return false;
+    return s.gold >= nextPrice(s, shop, item);
+}
+
+bool Level::buy(State& s, ShopItem item) const {
+    if (!canBuy(s, item)) return false;
+    const int shop = shopAt(s.position);
+    const int itemIdx = static_cast<int>(item);
+    const ShopOffer& offer =
+        shops_[static_cast<std::size_t>(shop)].offers[static_cast<std::size_t>(itemIdx)];
+    const int price = nextPrice(s, shop, item);
+    s.gold -= price;
+    ++s.purchases[static_cast<std::size_t>(shop * kShopItems + itemIdx)];
+    if (item == ShopItem::Time) {
+        const std::int64_t nextTime = static_cast<std::int64_t>(s.timeLeft) + offer.amount;
+        s.timeLeft = nextTime > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+                                                                : static_cast<int>(nextTime);
+    } else {
+        const std::int64_t nextHealth = static_cast<std::int64_t>(s.health) + offer.amount;
+        s.health = nextHealth > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+                                                                : static_cast<int>(nextHealth);
     }
     return true;
 }

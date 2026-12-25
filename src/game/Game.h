@@ -26,6 +26,9 @@ private:
     void updateCameraAndView(Rectangle mapRect, Rectangle panelRect);
     void updateMovement(float deltaSeconds);
     void performMove(Direction direction);
+    bool updateShopInput(Rectangle mapRect);
+    void performPurchase(ShopItem item);
+    bool isShopBarVisible() const;
 
     std::uint64_t seed_;
     Level level_;

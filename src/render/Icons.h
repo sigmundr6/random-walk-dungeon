@@ -10,6 +10,7 @@ void drawPotion(float cx, float cy, float size);
 void drawCoin(float cx, float cy, float size);
 void drawRepeat(float cx, float cy, float size, Color color);
 void drawDoor(float cx, float cy, float width, float height);
+void drawShop(float cx, float cy, float size, bool soldOut = false);
 void drawAdventurer(float cx, float cy, float tileSize);
 
 // Draws an orange one-way arrow on the named edge of the tile at (x, y).

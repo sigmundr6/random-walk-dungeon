@@ -45,13 +45,13 @@ Layout currentLayout() {
 std::uint64_t randomSeed() { return std::random_device{}() % 100'000'000u; }
 
 Game::Game(std::uint64_t seed)
-    : seed_(seed), level_(generateLevel(seed)), state_(level_.initialState()) {
+    : seed_(seed), level_(generateLevel(seed, gameLevelConfig())), state_(level_.initialState()) {
     mapView_.centerOn(state_.position);
 }
 
 void Game::startDungeon(std::uint64_t seed) {
     seed_ = seed;
-    level_ = generateLevel(seed);
+    level_ = generateLevel(seed, gameLevelConfig());
     restartLevel();
 }
 
@@ -62,6 +62,10 @@ void Game::restartLevel() {
     draggingMap_ = false;
     draggingMinimap_ = false;
     mapView_.centerOn(state_.position);
+}
+
+bool Game::isShopBarVisible() const {
+    return state_.status == Status::Exploring && level_.shopAt(state_.position) >= 0;
 }
 
 void Game::update(float deltaSeconds) {
@@ -81,6 +85,7 @@ void Game::update(float deltaSeconds) {
         heldDirection_.reset();
         return;
     }
+    updateShopInput(layout.mapRect);
     updateMovement(deltaSeconds);
 }
 
@@ -95,7 +100,11 @@ void Game::updateCameraAndView(Rectangle mapRect, Rectangle panelRect) {
     }
 
     const Vector2 mouse = GetMousePosition();
-    const bool overMap = IsCursorOnScreen() && CheckCollisionPointRec(mouse, mapRect);
+    const bool overShopBar =
+        isShopBarVisible() && IsCursorOnScreen() &&
+        CheckCollisionPointRec(mouse, hud_.shopBarLayout(mapRect).barRect);
+    const bool overMap =
+        IsCursorOnScreen() && CheckCollisionPointRec(mouse, mapRect) && !overShopBar;
 
     const float wheel = GetMouseWheelMove();
     if (wheel != 0.0f && overMap) {
@@ -140,17 +149,58 @@ void Game::updateCameraAndView(Rectangle mapRect, Rectangle panelRect) {
     }
 }
 
+void Game::performPurchase(ShopItem item) {
+    const int shopIdx = level_.shopAt(state_.position);
+    if (shopIdx < 0) return;
+    const int price = level_.nextPrice(state_, shopIdx, item);
+    const int amount = level_.shops()[static_cast<std::size_t>(shopIdx)]
+                           .offers[static_cast<std::size_t>(item)]
+                           .amount;
+    if (!level_.buy(state_, item)) return;
+
+    LastMove lm;
+    lm.boughtItem = item;
+    lm.boughtAmount = amount;
+    lm.goldSpent = price;
+    lastMove_ = lm;
+}
+
+bool Game::updateShopInput(Rectangle mapRect) {
+    if (!isShopBarVisible()) return false;
+
+    if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_KP_1)) {
+        performPurchase(ShopItem::Time);
+        return true;
+    }
+    if (IsKeyPressed(KEY_TWO) || IsKeyPressed(KEY_KP_2)) {
+        performPurchase(ShopItem::Health);
+        return true;
+    }
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && IsCursorOnScreen()) {
+        const Vector2 mouse = GetMousePosition();
+        const ShopBarLayout bar = hud_.shopBarLayout(mapRect);
+        for (int i = 0; i < kShopItems; ++i) {
+            if (CheckCollisionPointRec(mouse, bar.buttons[static_cast<std::size_t>(i)])) {
+                performPurchase(static_cast<ShopItem>(i));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void Game::performMove(Direction direction) {
     const int prevTime = state_.timeLeft;
     const int prevHealth = state_.health;
     const int prevGold = state_.gold;
     if (!level_.step(state_, direction)) return;
 
-    lastMove_ = LastMove{
-        prevTime - state_.timeLeft,
-        state_.health - prevHealth,
-        state_.gold - prevGold,
-    };
+    LastMove lm;
+    lm.timeSpent = prevTime - state_.timeLeft;
+    lm.healthDelta = state_.health - prevHealth;
+    lm.goldGained = state_.gold - prevGold;
+    lastMove_ = lm;
     mapView_.centerOn(state_.position);
     if (state_.status != Status::Exploring) {
         heldDirection_.reset();
@@ -188,8 +238,11 @@ void Game::draw() const {
     const CameraTransform cam = mapView_.camera(layout.mapRect, level_.dungeon());
 
     const Vector2 mouse = GetMousePosition();
+    const bool overShopBar =
+        isShopBarVisible() && IsCursorOnScreen() &&
+        CheckCollisionPointRec(mouse, hud_.shopBarLayout(layout.mapRect).barRect);
     std::optional<Position> hoveredTile;
-    if (IsCursorOnScreen() && !draggingMap_ && !draggingMinimap_ &&
+    if (IsCursorOnScreen() && !draggingMap_ && !draggingMinimap_ && !overShopBar &&
         CheckCollisionPointRec(mouse, layout.mapRect)) {
         const Position tile = cam.screenToTile(mouse);
         if (level_.dungeon().isWalkable(tile)) hoveredTile = tile;
@@ -200,7 +253,10 @@ void Game::draw() const {
 
     if (state_.status != Status::Exploring) {
         hud_.drawBanner(layout.mapRect, state_, text_);
-    } else if (hoveredTile) {
-        hud_.drawTooltip(layout.mapRect, level_, state_, *hoveredTile, mouse, text_);
+    } else {
+        hud_.drawShopBar(layout.mapRect, level_, state_, mouse, text_);
+        if (hoveredTile) {
+            hud_.drawTooltip(layout.mapRect, level_, state_, *hoveredTile, mouse, text_);
+        }
     }
 }

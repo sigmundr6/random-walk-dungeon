@@ -282,6 +282,14 @@ void DestSlot::computeReverseSafeEscape(const State& state) {
 
     // Inverse of Level::step health transition (ignoring potions, charging unvisited monsters):
     // minimum health required before entering `to` to survive with at least `hpAfter`.
+    // Limited to requirements <= maxHealth, which remains a valid SUFFICIENT shortcut for
+    // safety even when actual health exceeds maxHealth:
+    //   1. `hp = hpAfter - encVal` (with encVal <= 0). If mid-health >= hp, damage leaves >= hpAfter >= 1.
+    //   2. We reject hp > maxHealth, so 1 <= hp <= maxHealth.
+    //   3. For envVal <= 0, entering with h >= hp - envVal yields h + envVal >= hp for all h (even > maxHealth).
+    //   4. For envVal > 0, hb = max(1, hp - envVal): if h <= maxHealth, min(maxHealth, h + envVal) >= hp
+    //      since hp <= maxHealth; if h > maxHealth, applyHealthChange leaves h unchanged, and h > maxHealth >= hp.
+    // Thus h >= requirement still implies surviving with >= hpAfter even above maxHealth.
     auto hpBeforeEnter = [&](std::int32_t to, int hpAfter) -> int {
         if (to == exitIdx) return 1;
         const std::size_t tu = static_cast<std::size_t>(to);
@@ -455,11 +463,10 @@ void DestSlot::runSafeSearch(const State& state, int maxTime) {
         return a.id > b.id;
     };
 
-    const int clampedStartHealth = std::min(state.health, maxHealth);
     const std::int32_t startDistExit = lc.distToExit[static_cast<std::size_t>(startIdx)];
     if (startDistExit >= kUnreachableTime || startDistExit > maxTime) return;
 
-    safeLabels.push_back(SafeLabel{0, clampedStartHealth, startIdx, -1, 0});
+    safeLabels.push_back(SafeLabel{0, state.health, startIdx, -1, 0});
 
     auto processLabel = [&](const SafeQueueEntry& entry) {
         const SafeLabel cur = safeLabels[static_cast<std::size_t>(entry.id)];
@@ -481,7 +488,7 @@ void DestSlot::runSafeSearch(const State& state, int maxTime) {
 
     if (lc.maxEdgeCost < 64) {
         for (auto& b : safeBuckets) b.clear();
-        safeBuckets[0].push_back(SafeQueueEntry{0, clampedStartHealth, 0});
+        safeBuckets[0].push_back(SafeQueueEntry{0, state.health, 0});
         std::size_t remaining = 1;
         std::int32_t curTime = 0;
 
@@ -528,13 +535,12 @@ void DestSlot::runSafeSearch(const State& state, int maxTime) {
 
                     int nextHealth = cur.health;
                     if (nextIdx != exitIdx) {
-                        std::int64_t h = static_cast<std::int64_t>(nextHealth) + lc.env[nextIdxU];
-                        if (h <= 0) continue;
-                        nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+                        nextHealth = applyHealthChange(nextHealth, lc.env[nextIdxU], maxHealth);
+                        if (nextHealth <= 0) continue;
                         if (!vis[nextIdxU] && lc.encounter[nextIdxU] < 0) {
-                            h = static_cast<std::int64_t>(nextHealth) + lc.encounter[nextIdxU];
-                            if (h <= 0) continue;
-                            nextHealth = static_cast<int>(h);
+                            nextHealth =
+                                applyHealthChange(nextHealth, lc.encounter[nextIdxU], maxHealth);
+                            if (nextHealth <= 0) continue;
                         }
                     }
 
@@ -555,7 +561,7 @@ void DestSlot::runSafeSearch(const State& state, int maxTime) {
         return;
     }
 
-    safeHeap.push_back(SafeQueueEntry{0, clampedStartHealth, 0});
+    safeHeap.push_back(SafeQueueEntry{0, state.health, 0});
 
     while (!safeHeap.empty()) {
         std::pop_heap(safeHeap.begin(), safeHeap.end(), worse);
@@ -584,13 +590,12 @@ void DestSlot::runSafeSearch(const State& state, int maxTime) {
 
             int nextHealth = cur.health;
             if (nextIdx != exitIdx) {
-                std::int64_t h = static_cast<std::int64_t>(nextHealth) + lc.env[nextIdxU];
-                if (h <= 0) continue;
-                nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+                nextHealth = applyHealthChange(nextHealth, lc.env[nextIdxU], maxHealth);
+                if (nextHealth <= 0) continue;
                 if (!vis[nextIdxU] && lc.encounter[nextIdxU] < 0) {
-                    h = static_cast<std::int64_t>(nextHealth) + lc.encounter[nextIdxU];
-                    if (h <= 0) continue;
-                    nextHealth = static_cast<int>(h);
+                    nextHealth =
+                        applyHealthChange(nextHealth, lc.encounter[nextIdxU], maxHealth);
+                    if (nextHealth <= 0) continue;
                 }
             }
 

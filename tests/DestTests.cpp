@@ -624,11 +624,202 @@ void benchmarkFull() {
 
 }  // namespace
 
+void testOverMaxHealthSafeRoutes() {
+    // 1. Hand-built: route through hazard + monster costing more than maxHealth is found
+    //    when state.health allows it, and rejected when state.health <= maxHealth.
+    {
+        Dungeon d(5, 1);
+        for (int x = 0; x < 5; ++x) d.set({x, 0}, Tile::Floor);
+        d.setSpawn({0, 0});
+        Level level(std::move(d));
+        level.setExit({4, 0});
+        level.setMaxHealth(10);
+        level.setTimeLimit(20);
+        level.setContents({1, 0}, TileContents{-7, 0, 0});   // hazard -7
+        level.setContents({2, 0}, TileContents{0, -8, 15});  // monster -8, gold 15 (total cost 15 > 10)
+        level.setContents({3, 0}, TileContents{0, 4, 0});    // potion +4 (ignored by safe search)
+
+        State low = level.initialState();  // health = 10
+        State high = level.initialState();
+        high.health = 16;  // survives -7 -> 9, -8 -> 1
+
+        LevelCache lc;
+        lc.build(level);
+        SafeMoveCache sc;
+
+        check(!fastestSafeRouteFrom(level, low).has_value(),
+              "over-max route not found at maxHealth");
+        check(!hasSafeEscape(level, lc, low, sc),
+              "hasSafeEscape false at maxHealth");
+
+        const auto route = fastestSafeRouteFrom(level, high);
+        check(route.has_value(), "over-max route found with boosted health");
+        if (route) {
+            State replay = high;
+            for (const Direction dir : *route) check(level.step(replay, dir), "replay step ok");
+            check(replay.status == Status::Escaped, "over-max route escapes");
+        }
+        check(hasSafeEscape(level, lc, high, sc), "hasSafeEscape true with boosted health");
+        check(safeMoves(level, high, &lc, &sc) == safeMovesReference(level, high),
+              "safeMoves == safeMovesReference on over-max corridor");
+
+        // DestSlot search and candidate features stay valid and finite above maxHealth.
+        DestSlot slot;
+        slot.level = level;
+        slot.cache.build(level);
+        slot.safeCache.resetEpisode();
+        slot.obsBuilder.prepare(slot.cache);
+        slot.dijkDist.assign(slot.cache.tileCount, kUnreachableTime);
+        slot.slotOfTile.assign(slot.cache.tileCount, -1);
+        std::array<std::uint8_t, kDestSlots> mask{};
+        std::array<float, kDestCandElements> cand{};
+        std::array<float, kDestPairElements> pair{};
+        std::array<std::int32_t, kDestCellElements> cell{};
+        std::array<float, kNearElements> nearBuf{};
+        std::array<float, kFarElements> farBuf{};
+        std::array<float, kNumberFeatures> numsBuf{};
+        slot.writeObservation(high, nearBuf.data(), farBuf.data(), numsBuf.data());
+        check(std::isfinite(numsBuf[3]) && numsBuf[3] > 1.0f,
+              "observation health/maxHealth > 1 and finite");
+        slot.buildCandidates(high, mask.data(), cand.data(), pair.data(), cell.data());
+        check(mask[0] == 1 && slot.slotTile[0] == static_cast<std::int32_t>(level.index({4, 0})),
+              "DestSlot finds exit through >maxHealth damage");
+        check(std::isfinite(cand[6]) && std::isfinite(cand[7]),
+              "DestSlot health features finite above maxHealth");
+    }
+
+    // 2. 120 random levels across several sizes with health up to maxHealth + 30.
+    std::mt19937 rng(20261225);
+    int totalStates = 0;
+    int totalRoutes = 0;
+    const Stage stages[] = {Stage::Tiny, Stage::Small, Stage::Medium, Stage::Deadly};
+    for (int i = 0; i < 120; ++i) {
+        const Stage st = stages[i % 4];
+        const std::uint64_t seed = 50000 + static_cast<std::uint64_t>(i);
+        DestSlot slot;
+        State state = slot.loadLevel(static_cast<int>(st), seed, false);
+        const Level& level = slot.level;
+        const LevelCache& lc = slot.cache;
+        SafeMoveCache sc;
+
+        const int extra = static_cast<int>(rng() % 31);  // 0..30 above maxHealth
+        state.health = level.maxHealth() + extra;
+
+        // Also test after taking a few steps on every other level to mix visited masks.
+        if (i % 2 == 1) {
+            for (int k = 0; k < 3 && state.status == Status::Exploring; ++k) {
+                const auto legal = level.legalMoves(state);
+                if (legal.empty()) break;
+                level.step(state, legal[rng() % legal.size()]);
+            }
+            if (state.status != Status::Exploring) {
+                state = level.initialState();
+            }
+            state.health = level.maxHealth() + static_cast<int>(1 + (rng() % 30));
+        }
+
+        const std::string tag = "overmax level " + std::to_string(i) +
+                                " hp=" + std::to_string(state.health) +
+                                "/" + std::to_string(level.maxHealth());
+
+        // safeSearchFrom: every returned route survives replay.
+        const SafeSearchResult res = safeSearchFrom(level, state, state.timeLeft);
+        for (std::size_t idx = 0; idx < res.arrivalTimes.size(); ++idx) {
+            if (!res.arrivalTimes[idx]) continue;
+            const Position target{static_cast<int>(idx % level.dungeon().width()),
+                                  static_cast<int>(idx / level.dungeon().width())};
+            const auto route = res.routeTo(level, target);
+            check(route.has_value(), tag + ": routeTo exists");
+            if (!route) continue;
+            State replay = state;
+            for (const Direction d : *route) {
+                check(level.step(replay, d), tag + ": safeSearchFrom step legal");
+            }
+            check(replay.position == target, tag + ": safeSearchFrom reached target");
+            if (target == level.exit()) {
+                check(replay.status == Status::Escaped, tag + ": safeSearchFrom escaped at exit");
+            } else {
+                bool hasOutgoingEdge = false;
+                for (const Direction d : kAllDirections) {
+                    if (level.travelTime(replay.position, d) != kImpassable) {
+                        hasOutgoingEdge = true;
+                        break;
+                    }
+                }
+                const bool isExpectedCollapse =
+                    (replay.status == Status::Collapsed) &&
+                    (replay.timeLeft == 0 || !hasOutgoingEdge);
+                check(replay.status == Status::Exploring || isExpectedCollapse,
+                      tag + ": safeSearchFrom survives at non-exit (status=" +
+                          std::to_string(static_cast<int>(replay.status)) +
+                          ", timeLeft=" + std::to_string(replay.timeLeft) +
+                          ", hasOut=" + std::to_string(hasOutgoingEdge ? 1 : 0) + ")");
+            }
+            ++totalRoutes;
+        }
+
+        // fastestSafeRouteFrom and hasSafeEscape agreement.
+        const auto fast = fastestSafeRouteFrom(level, state);
+        const bool hasEsc = hasSafeEscape(level, lc, state, sc);
+        if (fast) {
+            State replay = state;
+            for (const Direction d : *fast) {
+                check(level.step(replay, d), tag + ": fastestSafeRouteFrom step legal");
+            }
+            check(replay.status == Status::Escaped, tag + ": fastestSafeRouteFrom escapes");
+            check(hasEsc, tag + ": hasSafeEscape agrees when route exists");
+        } else {
+            check(!hasEsc, tag + ": hasSafeEscape agrees when no route exists");
+        }
+
+        // safeMoves == safeMovesReference.
+        check(safeMoves(level, state, &lc, &sc) == safeMovesReference(level, state),
+              tag + ": safeMoves == safeMovesReference");
+
+        // DestSlot::buildCandidates routes survive replay and features stay finite.
+        std::array<std::uint8_t, kDestSlots> mask{};
+        std::array<float, kDestCandElements> cand{};
+        slot.buildCandidates(state, mask.data(), cand.data(), nullptr, nullptr);
+        for (int s = 0; s < kDestSlots; ++s) {
+            if (!mask[static_cast<std::size_t>(s)]) continue;
+            State replay = state;
+            for (const Direction d : slot.routes[static_cast<std::size_t>(s)]) {
+                check(level.step(replay, d), tag + ": DestSlot route step legal");
+            }
+            if (s == 0 && slot.slotTile[0] == lc.exitIdx) {
+                check(replay.status == Status::Escaped, tag + ": DestSlot exit escapes");
+            } else if (s > 0) {
+                check(replay.status == Status::Exploring, tag + ": DestSlot slot survives");
+            }
+            const float* f = cand.data() + static_cast<std::size_t>(s) * kDestFeatures;
+            for (int fi = 0; fi < kDestFeatures; ++fi) {
+                check(std::isfinite(f[fi]), tag + ": cand feature finite");
+            }
+        }
+        // Check DestSlot's safeTiles arrival times agree with safeSearchFrom.
+        for (std::size_t idx = 0; idx < res.arrivalTimes.size(); ++idx) {
+            if (!res.arrivalTimes[idx]) continue;
+            if (lc.distToExit[idx] >= kUnreachableTime ||
+                static_cast<std::int64_t>(*res.arrivalTimes[idx]) + lc.distToExit[idx] >
+                    state.timeLeft) {
+                continue;
+            }
+            const auto& ts = slot.safeTiles[idx];
+            check(ts.stamp == slot.safeCurStamp && ts.arrivalTime == *res.arrivalTimes[idx],
+                  tag + ": DestSlot safeSearch arrivalTime agrees with safeSearchFrom");
+        }
+        ++totalStates;
+    }
+    std::cout << "[ok] testOverMaxHealthSafeRoutes (" << totalStates << " levels, " << totalRoutes
+              << " routes)\n";
+}
+
 int main() {
     testGreedyEquivalence();
     testRandomValidChoices();
     testDeterminismAndNoRepeatSeeds();
     testInvalidSlotLeavesBatchUntouched();
+    testOverMaxHealthSafeRoutes();
     benchmarkFull();
     if (failures == 0) {
         std::cout << "All DestEnv tests passed.\n";

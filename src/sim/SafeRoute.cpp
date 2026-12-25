@@ -34,9 +34,9 @@ struct SearchOutput {
 // Conservative Dijkstra search: without tracking visited tiles (except when
 // given an existing visited mask for defeated monsters), apply the environment
 // on every entry, charge unvisited monsters on every entry, and ignore potions.
-// Apply environment clamping before the monster hit to match Level::step.
-// Hence replaying the returned route with Level::step is always at least as
-// healthy as the search assumed.
+// Apply the environment (via applyHealthChange) before the monster hit to match
+// Level::step. Hence replaying the returned route with Level::step is always at
+// least as healthy as the search assumed.
 SearchOutput search(const Level& level, Position start, int startHealth,
                     const std::vector<bool>* visitedMask, bool stopAtExit,
                     int maxTime = std::numeric_limits<int>::max()) {
@@ -57,9 +57,8 @@ SearchOutput search(const Level& level, Position start, int startHealth,
     std::vector<SafeSearchResult::Label>& labels = output.safe.labels;
     std::priority_queue<QueueEntry, std::vector<QueueEntry>, WorseEntry> queue;
 
-    const int clampedStartHealth = std::min(startHealth, maxHealth);
-    labels.push_back(SafeSearchResult::Label{0, clampedStartHealth, start, kNoParent, Direction::Up});
-    queue.push(QueueEntry{0, clampedStartHealth, 0});
+    labels.push_back(SafeSearchResult::Label{0, startHealth, start, kNoParent, Direction::Up});
+    queue.push(QueueEntry{0, startHealth, 0});
 
     while (!queue.empty()) {
         const QueueEntry entry = queue.top();
@@ -67,7 +66,9 @@ SearchOutput search(const Level& level, Position start, int startHealth,
 
         const SafeSearchResult::Label cur = labels[entry.id];
         const std::size_t tileIdx = level.index(cur.tile);
-        // Skipping non-improving health bounds popped labels to maxHealth per tile.
+        // Skipping non-improving health bounds popped labels to maxHealth + 1 per tile:
+        // healing never raises health above maxHealth, so a label with health >= maxHealth
+        // cannot be improved by springs and is popped at most once per tile.
         if (cur.health <= bestHealth[tileIdx]) continue;
         bestHealth[tileIdx] = cur.health;
 
@@ -96,15 +97,13 @@ SearchOutput search(const Level& level, Position start, int startHealth,
             int nextHealth = cur.health;
             if (nextTile != exit) {
                 const TileContents& c = level.contents(nextTile);
-                std::int64_t h = static_cast<std::int64_t>(nextHealth) + c.environment;
-                if (h <= 0) continue;
-                nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+                nextHealth = applyHealthChange(nextHealth, c.environment, maxHealth);
+                if (nextHealth <= 0) continue;
                 const bool visited =
                     visitedMask && nextIdx < visitedMask->size() && (*visitedMask)[nextIdx];
                 if (!visited && c.encounter < 0) {
-                    h = static_cast<std::int64_t>(nextHealth) + c.encounter;
-                    if (h <= 0) continue;
-                    nextHealth = static_cast<int>(h);
+                    nextHealth = applyHealthChange(nextHealth, c.encounter, maxHealth);
+                    if (nextHealth <= 0) continue;
                 }
             }
 

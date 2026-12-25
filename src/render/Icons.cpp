@@ -150,6 +150,53 @@ void drawDoor(float cx, float cy, float width, float height) {
     DrawCircleV({left + width * 0.72f, top + height * 0.58f}, knobR, Theme::kExit);
 }
 
+void drawShop(float cx, float cy, float size, bool soldOut) {
+    const Color awningLight = soldOut ? Theme::kShopAwningDim : Theme::kShopAwning;
+    const Color awningAlt = soldOut ? Theme::kShopAwningAltDim : Theme::kShopAwningAlt;
+    const Color base = soldOut ? Theme::kShopBaseDim : Theme::kShopBase;
+    const Color window = soldOut ? Theme::kShopSoldOut : Theme::kShop;
+
+    const float baseW = size * 0.76f;
+    const float baseH = size * 0.50f;
+    const float baseX = cx - baseW * 0.5f;
+    const float baseY = cy - size * 0.06f;
+
+    // Stall body.
+    DrawRectangleRec({baseX, baseY, baseW, baseH}, base);
+
+    // Counter window opening.
+    const float winW = baseW * 0.68f;
+    const float winH = baseH * 0.44f;
+    const float winX = cx - winW * 0.5f;
+    const float winY = baseY + baseH * 0.16f;
+    if (size >= 11.0f) {
+        DrawRectangleRec({winX, winY, winW, winH}, window);
+    }
+
+    // Counter ledge.
+    if (size >= 14.0f) {
+        const float ledgeH = std::max(1.4f, size * 0.08f);
+        DrawRectangleRec({baseX - size * 0.05f, winY + winH, baseW + size * 0.10f, ledgeH},
+                         awningLight);
+    }
+
+    // Striped awning roof.
+    const float roofW = size * 0.94f;
+    const float roofH = std::max(2.5f, size * 0.34f);
+    const float roofX = cx - roofW * 0.5f;
+    const float roofY = cy - size * 0.42f;
+    constexpr int kStripes = 4;
+    const float stripeW = roofW / static_cast<float>(kStripes);
+    for (int i = 0; i < kStripes; ++i) {
+        const Color col = (i % 2 == 0) ? awningLight : awningAlt;
+        const float sx = roofX + static_cast<float>(i) * stripeW;
+        DrawRectangleRec({sx, roofY, stripeW + 0.5f, roofH}, col);
+        if (size >= 18.0f) {
+            DrawCircleV({sx + stripeW * 0.5f, roofY + roofH}, stripeW * 0.5f, col);
+        }
+    }
+}
+
 void drawAdventurer(float cx, float cy, float tileSize) {
     // Keep the disc modest so a hazard or spring tint stays clearly visible around it.
     const float radius = std::max(3.5f, tileSize * 0.29f);

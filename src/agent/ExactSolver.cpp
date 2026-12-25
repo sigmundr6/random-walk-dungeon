@@ -3,6 +3,8 @@
 #include "agent/Reward.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <queue>
@@ -26,34 +28,85 @@ Direction opposite(Direction d) {
     return d;
 }
 
-struct RelevantTiles {
-    std::vector<int> bitByTile;          // -1 if not relevant, else 0..31
-    std::vector<std::size_t> tileByBit;  // tile index for each relevant bit
+struct OfferBits {
+    int shop = 0;
+    ShopItem item = ShopItem::Time;
+    int baseBit = 0;
+    int stock = 0;
+    int amount = 0;
 };
 
-RelevantTiles collectRelevantTiles(const Level& level) {
+struct MaskEncoding {
+    std::vector<int> bitByTile;          // -1 if not relevant, else 0..31
+    std::vector<std::size_t> tileByBit;  // tile index for each relevant bit
+    std::vector<OfferBits> offers;       // active shop offers (stock > 0), unary encoded
+    std::array<int, kMaxShops * kShopItems> offerIndex{};
+};
+
+MaskEncoding buildMaskEncoding(const Level& level) {
     const Dungeon& dungeon = level.dungeon();
     const std::size_t tileCount = static_cast<std::size_t>(dungeon.width()) * dungeon.height();
-    RelevantTiles result;
+    MaskEncoding result;
     result.bitByTile.assign(tileCount, -1);
+    result.offerIndex.fill(-1);
 
+    std::size_t totalBits = 0;
     for (int y = 0; y < dungeon.height(); ++y) {
         for (int x = 0; x < dungeon.width(); ++x) {
             const Position p{x, y};
             if (!dungeon.isWalkable(p)) continue;
             const TileContents& c = level.contents(p);
             if (c.encounter != 0 || c.gold > 0) {
-                if (result.tileByBit.size() >= 32) {
-                    throw std::invalid_argument("Too many relevant tiles (maximum is 32)");
+                if (totalBits >= 32) {
+                    throw std::invalid_argument(
+                        "Too many relevant tiles and shop units (maximum is 32)");
                 }
                 const std::size_t idx = level.index(p);
-                result.bitByTile[idx] = static_cast<int>(result.tileByBit.size());
+                result.bitByTile[idx] = static_cast<int>(totalBits++);
                 result.tileByBit.push_back(idx);
             }
         }
     }
+
+    const std::vector<Shop>& shops = level.shops();
+    for (std::size_t s = 0; s < shops.size(); ++s) {
+        for (int itemIdx = 0; itemIdx < kShopItems; ++itemIdx) {
+            const ShopOffer& offer = shops[s].offers[static_cast<std::size_t>(itemIdx)];
+            if (offer.stock <= 0) continue;
+            if (totalBits + static_cast<std::size_t>(offer.stock) > 32) {
+                throw std::invalid_argument(
+                    "Too many relevant tiles and shop units (maximum is 32)");
+            }
+            const int idx = static_cast<int>(result.offers.size());
+            result.offers.push_back(OfferBits{static_cast<int>(s), static_cast<ShopItem>(itemIdx),
+                                              static_cast<int>(totalBits), offer.stock,
+                                              offer.amount});
+            result.offerIndex[s * kShopItems + static_cast<std::size_t>(itemIdx)] = idx;
+            totalBits += static_cast<std::size_t>(offer.stock);
+        }
+    }
     return result;
 }
+
+int boughtCount(std::uint32_t mask, const OfferBits& ob) {
+    if (ob.stock <= 0) return 0;
+    const std::uint32_t field =
+        (mask >> ob.baseBit) & ((std::uint32_t{1} << ob.stock) - 1u);
+    return std::popcount(field);
+}
+
+std::int64_t remainingBuyableTime(std::uint32_t mask, const MaskEncoding& encoding) {
+    std::int64_t total = 0;
+    for (const OfferBits& ob : encoding.offers) {
+        if (ob.item == ShopItem::Time) {
+            const int remaining = ob.stock - boughtCount(mask, ob);
+            total += static_cast<std::int64_t>(remaining) * ob.amount;
+        }
+    }
+    return total;
+}
+
+constexpr std::array<ShopItem, kShopItems> kAllShopItems{ShopItem::Time, ShopItem::Health};
 
 // Minimum travel time to exit from every tile, ignoring health and respecting direction.
 std::vector<std::int64_t> reverseDijkstraToExit(const Level& level) {
@@ -126,10 +179,16 @@ struct Label {
     int health = 0;
     int gold = 0;
     std::size_t parent = kNoParent;
-    Direction move = Direction::Up;
+    SolverAction action = Direction::Up;
+    bool isPurchase = false;
     bool dominated = false;
 };
 
+// Dominance remains valid when health exceeds maxHealth because more health is never worse:
+// - applyHealthChange(health, delta, maxHealth) is non-decreasing in health both below and
+//   above maxHealth (healing above maxHealth leaves health unchanged; damage subtracts from it).
+// - Buying health adds offer.amount (saturating at INT_MAX), which is non-decreasing in health.
+// - canBuy(Health) does not depend on current health, so higher health never disables a purchase.
 bool dominates(const Label& a, const Label& b) {
     return a.timeLeft >= b.timeLeft && a.health >= b.health && a.gold >= b.gold;
 }
@@ -174,7 +233,7 @@ struct BruteForceKeyHash {
 }  // namespace
 
 Solution solveExactly(const Level& level) {
-    const RelevantTiles relevant = collectRelevantTiles(level);
+    const MaskEncoding encoding = buildMaskEncoding(level);
     const std::vector<std::int64_t> minTimeToExit = reverseDijkstraToExit(level);
 
     Solution solution;
@@ -185,7 +244,8 @@ Solution solveExactly(const Level& level) {
     }
 
     const std::size_t startIdx = level.index(initial.position);
-    if (minTimeToExit[startIdx] > initial.timeLeft) {
+    if (minTimeToExit[startIdx] >
+        static_cast<std::int64_t>(initial.timeLeft) + remainingBuyableTime(0, encoding)) {
         return solution;
     }
 
@@ -193,9 +253,9 @@ Solution solveExactly(const Level& level) {
     std::unordered_map<GroupKey, std::vector<std::size_t>, GroupKeyHash> groups;
     std::priority_queue<QueueEntry, std::vector<QueueEntry>, QueueOrder> queue;
 
-    const Label startLabel{initial.position, startIdx,        0,           initial.timeLeft,
-                           initial.health,   initial.gold,    kNoParent,   Direction::Up,
-                           false};
+    const Label startLabel{initial.position, startIdx,      0,             initial.timeLeft,
+                           initial.health,   initial.gold,  kNoParent,     Direction::Up,
+                           false,            false};
     labels.push_back(startLabel);
     groups[GroupKey{startIdx, 0}].push_back(0);
     queue.push(QueueEntry{startLabel.timeLeft, 0});
@@ -206,14 +266,44 @@ Solution solveExactly(const Level& level) {
 
     State scratch = initial;
     std::uint32_t scratchMask = 0;
-    const auto syncVisited = [&](std::uint32_t targetMask) {
+    const auto syncState = [&](std::uint32_t targetMask) {
         const std::uint32_t changed = scratchMask ^ targetMask;
-        for (std::size_t bit = 0; bit < relevant.tileByBit.size(); ++bit) {
-            if ((changed >> bit) & 1u) {
-                scratch.visited[relevant.tileByBit[bit]] = ((targetMask >> bit) & 1u) != 0;
+        for (std::size_t i = 0; i < encoding.tileByBit.size(); ++i) {
+            if ((changed >> i) & 1u) {
+                scratch.visited[encoding.tileByBit[i]] = ((targetMask >> i) & 1u) != 0;
             }
         }
+        for (const OfferBits& ob : encoding.offers) {
+            const std::size_t pIdx =
+                static_cast<std::size_t>(ob.shop * kShopItems + static_cast<int>(ob.item));
+            scratch.purchases[pIdx] = static_cast<std::uint8_t>(boughtCount(targetMask, ob));
+        }
         scratchMask = targetMask;
+    };
+
+    const auto tryInsert = [&](const Label& cand) {
+        std::vector<std::size_t>& frontier = groups[GroupKey{cand.tileIdx, cand.mask}];
+        for (const std::size_t otherId : frontier) {
+            if (dominates(labels[otherId], cand)) {
+                return;
+            }
+        }
+
+        std::size_t write = 0;
+        for (std::size_t read = 0; read < frontier.size(); ++read) {
+            const std::size_t otherId = frontier[read];
+            if (dominates(cand, labels[otherId])) {
+                labels[otherId].dominated = true;
+            } else {
+                frontier[write++] = otherId;
+            }
+        }
+        frontier.resize(write);
+
+        const std::size_t nextId = labels.size();
+        labels.push_back(cand);
+        frontier.push_back(nextId);
+        queue.push(QueueEntry{cand.timeLeft, nextId});
     };
 
     while (!queue.empty()) {
@@ -224,7 +314,7 @@ Solution solveExactly(const Level& level) {
         if (cur.dominated) continue;
         ++solution.expanded;
 
-        syncVisited(cur.mask);
+        syncState(cur.mask);
         scratch.position = cur.tile;
         scratch.timeLeft = cur.timeLeft;
         scratch.health = cur.health;
@@ -249,52 +339,56 @@ Solution solveExactly(const Level& level) {
             if (next.status != Status::Exploring) continue;
 
             const std::size_t nextIdx = level.index(next.position);
-            if (minTimeToExit[nextIdx] > next.timeLeft) continue;
-
             std::uint32_t nextMask = cur.mask;
-            const int bit = relevant.bitByTile[nextIdx];
+            const int bit = encoding.bitByTile[nextIdx];
             if (bit >= 0 && next.visited[nextIdx]) {
                 nextMask |= (std::uint32_t{1} << bit);
             }
 
-            const Label cand{next.position, nextIdx,   nextMask,      next.timeLeft,
-                             next.health,   next.gold, entry.id,      d,
-                             false};
-
-            std::vector<std::size_t>& frontier = groups[GroupKey{nextIdx, nextMask}];
-            bool isDominated = false;
-            for (const std::size_t otherId : frontier) {
-                if (dominates(labels[otherId], cand)) {
-                    isDominated = true;
-                    break;
-                }
+            if (minTimeToExit[nextIdx] >
+                static_cast<std::int64_t>(next.timeLeft) +
+                    remainingBuyableTime(nextMask, encoding)) {
+                continue;
             }
-            if (isDominated) continue;
 
-            std::size_t write = 0;
-            for (std::size_t read = 0; read < frontier.size(); ++read) {
-                const std::size_t otherId = frontier[read];
-                if (dominates(cand, labels[otherId])) {
-                    labels[otherId].dominated = true;
-                } else {
-                    frontier[write++] = otherId;
-                }
+            const Label cand{next.position, nextIdx,   nextMask,  next.timeLeft, next.health,
+                             next.gold,     entry.id,  d,         false,         false};
+            tryInsert(cand);
+        }
+
+        const int shop = level.shopAt(cur.tile);
+        if (shop >= 0) {
+            for (const ShopItem item : kAllShopItems) {
+                State next = scratch;
+                if (!level.buy(next, item)) continue;
+
+                const int offerIdx =
+                    encoding.offerIndex[static_cast<std::size_t>(shop * kShopItems +
+                                                                 static_cast<int>(item))];
+                if (offerIdx < 0) continue;
+                const OfferBits& ob = encoding.offers[static_cast<std::size_t>(offerIdx)];
+                const int bought = boughtCount(cur.mask, ob);
+                const std::uint32_t nextMask =
+                    cur.mask | (std::uint32_t{1} << (ob.baseBit + bought));
+
+                const Label cand{cur.tile,  cur.tileIdx, nextMask,  next.timeLeft, next.health,
+                                 next.gold, entry.id,    item,      true,          false};
+                tryInsert(cand);
             }
-            frontier.resize(write);
-
-            const std::size_t nextId = labels.size();
-            labels.push_back(cand);
-            frontier.push_back(nextId);
-            queue.push(QueueEntry{cand.timeLeft, nextId});
         }
     }
 
     if (foundEscape) {
+        solution.actions.push_back(bestEscapeMove);
         solution.moves.push_back(bestEscapeMove);
         for (std::size_t id = bestEscapeParent; labels[id].parent != kNoParent;
              id = labels[id].parent) {
-            solution.moves.push_back(labels[id].move);
+            solution.actions.push_back(labels[id].action);
+            if (!labels[id].isPurchase) {
+                solution.moves.push_back(std::get<Direction>(labels[id].action));
+            }
         }
+        std::ranges::reverse(solution.actions);
         std::ranges::reverse(solution.moves);
     }
 
@@ -302,23 +396,7 @@ Solution solveExactly(const Level& level) {
 }
 
 int bestScoreBruteForce(const Level& level) {
-    const Dungeon& dungeon = level.dungeon();
-    const std::size_t tileCount = static_cast<std::size_t>(dungeon.width()) * dungeon.height();
-    std::vector<int> relevantBit(tileCount, -1);
-    std::size_t relevantCount = 0;
-    for (int y = 0; y < dungeon.height(); ++y) {
-        for (int x = 0; x < dungeon.width(); ++x) {
-            const Position p{x, y};
-            if (!dungeon.isWalkable(p)) continue;
-            const TileContents& c = level.contents(p);
-            if (c.encounter != 0 || c.gold > 0) {
-                if (relevantCount >= 32) {
-                    throw std::invalid_argument("Too many relevant tiles (maximum is 32)");
-                }
-                relevantBit[level.index(p)] = static_cast<int>(relevantCount++);
-            }
-        }
-    }
+    const MaskEncoding encoding = buildMaskEncoding(level);
 
     std::unordered_map<BruteForceKey, int, BruteForceKeyHash> memo;
 
@@ -331,19 +409,17 @@ int bestScoreBruteForce(const Level& level) {
         if (it != memo.end()) return it->second;
 
         const std::vector<Direction> moves = level.legalMoves(s);
-        if (moves.empty()) {
-            memo.emplace(key, 0);
-            return 0;
-        }
-
         int best = std::numeric_limits<int>::min();
+        bool anyAction = false;
+
         for (const Direction d : moves) {
+            anyAction = true;
             State next = s;
             level.step(next, d);
             std::uint32_t nextMask = mask;
             if (next.status == Status::Exploring) {
                 const std::size_t nextIdx = level.index(next.position);
-                const int bit = relevantBit[nextIdx];
+                const int bit = encoding.bitByTile[nextIdx];
                 if (bit >= 0 && next.visited[nextIdx]) {
                     nextMask |= (std::uint32_t{1} << bit);
                 }
@@ -352,6 +428,25 @@ int bestScoreBruteForce(const Level& level) {
             if (total > best) best = total;
         }
 
+        const int shop = level.shopAt(s.position);
+        if (shop >= 0) {
+            for (const ShopItem item : kAllShopItems) {
+                if (!level.canBuy(s, item)) continue;
+                anyAction = true;
+                State next = s;
+                level.buy(next, item);
+                const int offerIdx =
+                    encoding.offerIndex[static_cast<std::size_t>(shop * kShopItems +
+                                                                 static_cast<int>(item))];
+                const OfferBits& ob = encoding.offers[static_cast<std::size_t>(offerIdx)];
+                const int bought = boughtCount(mask, ob);
+                const std::uint32_t nextMask = mask | (std::uint32_t{1} << (ob.baseBit + bought));
+                const int total = reward(s, next) + self(self, next, nextMask);
+                if (total > best) best = total;
+            }
+        }
+
+        if (!anyAction) best = 0;
         memo.emplace(key, best);
         return best;
     };

@@ -68,15 +68,14 @@ bool findSafeRouteAStar(const LevelCache& lc,
     auto& heap = scratch.heap;
     auto& labels = scratch.labels;
 
-    const int clampedStart = std::min(startHealth, maxHealth);
     const bool recordRoute = routeOut != nullptr;
     std::int32_t rootLabel = -1;
     if (recordRoute) {
         rootLabel = static_cast<std::int32_t>(labels.size());
-        labels.push_back(SafeMoveCache::Label{-1, startIdx, 0, clampedStart, 0});
+        labels.push_back(SafeMoveCache::Label{-1, startIdx, 0, startHealth, 0});
     }
 
-    heap.push_back(SafeMoveCache::HeapNode{startH, 0, clampedStart, startIdx, rootLabel});
+    heap.push_back(SafeMoveCache::HeapNode{startH, 0, startHealth, startIdx, rootLabel});
     std::push_heap(heap.begin(), heap.end(), worseNode);
 
     const std::size_t visitedSize = visited.size();
@@ -119,17 +118,15 @@ bool findSafeRouteAStar(const LevelCache& lc,
 
             int nextHealth = cur.health;
             if (nextIdx != exitIdx) {
-                std::int64_t h = static_cast<std::int64_t>(nextHealth) + lc.env[nextIdx];
-                if (h <= 0) continue;
-                nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+                nextHealth = applyHealthChange(nextHealth, lc.env[nextIdx], maxHealth);
+                if (nextHealth <= 0) continue;
 
                 const bool isVis = static_cast<std::size_t>(nextIdx) == newlyVisitedIdx ||
                                    (static_cast<std::size_t>(nextIdx) < visitedSize &&
                                     visited[static_cast<std::size_t>(nextIdx)]);
                 if (!isVis && lc.encounter[nextIdx] < 0) {
-                    h = static_cast<std::int64_t>(nextHealth) + lc.encounter[nextIdx];
-                    if (h <= 0) continue;
-                    nextHealth = static_cast<int>(h);
+                    nextHealth = applyHealthChange(nextHealth, lc.encounter[nextIdx], maxHealth);
+                    if (nextHealth <= 0) continue;
                 }
             }
 
@@ -342,18 +339,16 @@ std::array<bool, 4> safeMoves(const Level& level, const State& state,
         if (dist >= kUnreachableTime || dist > nextTime) continue;
 
         // Simulate Level::step effects without copying State / std::vector<bool>.
-        std::int64_t h = static_cast<std::int64_t>(state.health) + levelCache->env[nextIdx];
-        if (h <= 0) continue;
-        int nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+        int nextHealth = applyHealthChange(state.health, levelCache->env[nextIdx], maxHealth);
+        if (nextHealth <= 0) continue;
 
         const std::size_t nextIdxU = static_cast<std::size_t>(nextIdx);
         const bool alreadyVisited = nextIdxU < visitedSize && state.visited[nextIdxU];
         std::size_t newlyVisitedIdx = static_cast<std::size_t>(-1);
         if (!alreadyVisited) {
             newlyVisitedIdx = nextIdxU;
-            h = static_cast<std::int64_t>(nextHealth) + levelCache->encounter[nextIdx];
-            if (h <= 0) continue;
-            nextHealth = h > maxHealth ? maxHealth : static_cast<int>(h);
+            nextHealth = applyHealthChange(nextHealth, levelCache->encounter[nextIdx], maxHealth);
+            if (nextHealth <= 0) continue;
         }
 
         std::vector<Direction>* routeOut = cache ? &cache->pendingRoutes[d] : nullptr;

@@ -16,6 +16,24 @@ inline constexpr Color kHazard{112, 34, 34, 255};
 inline constexpr Color kSpring{24, 92, 60, 255};
 inline constexpr Color kExit{255, 176, 32, 255};
 inline constexpr Color kExitDark{36, 22, 6, 255};
+inline constexpr Color kShop{108, 56, 172, 255};
+inline constexpr Color kShopSoldOut{60, 48, 78, 255};
+inline constexpr Color kShopMinimap{164, 102, 238, 255};
+inline constexpr Color kShopAwning{228, 200, 255, 255};
+inline constexpr Color kShopAwningAlt{152, 92, 224, 255};
+inline constexpr Color kShopAwningDim{124, 110, 142, 255};
+inline constexpr Color kShopAwningAltDim{84, 70, 104, 255};
+inline constexpr Color kShopBase{42, 20, 72, 255};
+inline constexpr Color kShopBaseDim{30, 24, 40, 255};
+inline constexpr Color kShopText{230, 206, 255, 255};
+inline constexpr Color kShopTextDim{158, 144, 176, 255};
+inline constexpr Color kShopBarBg{18, 18, 26, 242};
+inline constexpr Color kShopBarBorder{122, 84, 176, 245};
+inline constexpr Color kShopBtnBg{44, 30, 68, 246};
+inline constexpr Color kShopBtnHover{66, 46, 98, 252};
+inline constexpr Color kShopBtnBorder{170, 120, 232, 255};
+inline constexpr Color kShopBtnDisabledBg{30, 32, 40, 234};
+inline constexpr Color kShopBtnDisabledBorder{74, 80, 96, 220};
 
 // Adventurer.
 inline constexpr Color kPlayerFill{56, 228, 255, 255};
@@ -73,6 +91,7 @@ inline constexpr Color kTextMuted{128, 138, 156, 255};
 
 inline constexpr Color kTimeHealthy{74, 168, 248, 255};
 inline constexpr Color kHealthHealthy{56, 204, 118, 255};
+inline constexpr Color kHealthOver{132, 248, 212, 255};
 inline constexpr Color kStatusAmber{244, 182, 42, 255};
 inline constexpr Color kStatusRed{238, 76, 76, 255};
 inline constexpr Color kStatusEscaped{116, 240, 152, 255};

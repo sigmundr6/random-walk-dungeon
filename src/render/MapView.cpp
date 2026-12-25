@@ -490,6 +490,38 @@ void MapView::draw(Rectangle mapRect, const Level& level, const State& state,
                 continue;
             }
 
+            const int shopIdx = level.shopAt(pos);
+            if (shopIdx >= 0) {
+                const Shop& shop = level.shops()[static_cast<std::size_t>(shopIdx)];
+                bool soldOut = true;
+                for (int i = 0; i < kShopItems; ++i) {
+                    const int bought =
+                        state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + i)];
+                    if (bought < shop.offers[static_cast<std::size_t>(i)].stock) {
+                        soldOut = false;
+                        break;
+                    }
+                }
+                DrawRectangleRec(interior, soldOut ? Theme::kShopSoldOut : Theme::kShop);
+                if (pos == playerPos) continue;
+                const float cx = interior.x + interior.width * 0.5f;
+                const float cy = interior.y + interior.height * 0.5f;
+                if (size >= 48) {
+                    Icons::drawShop(cx, interior.y + interior.height * 0.39f,
+                                    interior.width * 0.54f, soldOut);
+                    text.drawCenteredDigits("SHOP", static_cast<int>(cx),
+                                            static_cast<int>(interior.y + interior.height * 0.81f),
+                                            12, soldOut ? Theme::kShopTextDim : Theme::kShopText);
+                } else if (size >= 12) {
+                    Icons::drawShop(cx, cy, interior.width * 0.72f, soldOut);
+                } else {
+                    const float stripeH = std::max(2.0f, interior.height * 0.32f);
+                    DrawRectangleRec({interior.x, interior.y, interior.width, stripeH},
+                                     soldOut ? Theme::kShopAwningDim : Theme::kShopAwning);
+                }
+                continue;
+            }
+
             const TileContents& contents = level.contents(pos);
             const Color bg = contents.environment < 0   ? Theme::kHazard
                              : contents.environment > 0 ? Theme::kSpring

@@ -30,6 +30,7 @@ Pass a seed to replay a dungeon: `build/dungeon 12345`.
 | Click minimap | Jump the camera there |
 | Tab | Toggle whole-map overview |
 | C | Zoom in and show the leaving costs of every tile |
+| 1 / 2 | Buy time or health while standing on a shop |
 | R | Restart the same level |
 | N | New dungeon with a random seed |
 | Esc | Quit |
@@ -42,6 +43,7 @@ Point the mouse at a floor tile to see its details and leaving costs.
 | --- | --- |
 | Cyan disc | Adventurer |
 | Orange door (`EXIT` at 48 px+) | Exit |
+| Violet market stall (`SHOP` at 48 px+, dimmed when sold out) | Shop (buy time or health for gold) |
 | Red creature icon and `-N` | Monster (damage once) |
 | Green bottle icon and `+N` | Potion (healing once) |
 | Yellow coin icon and `N` | Gold (pickup once) |
@@ -66,8 +68,11 @@ The adventurer knows the whole map and all numbers.
 - `kImpassable` (`-` in the HUD) means that direction is closed.
 - The environment applies on every entry to a tile, including re-entry.
 - Encounters (monster or potion) and gold apply on the first entry only.
-  A potion is used up even at full health.
-- Health is capped at `maxHealth`. Health at or below 0 means dead (stored as 0).
+  A potion entered at or above `maxHealth` is used up for nothing.
+- Potions and springs heal only when below `maxHealth` (capped at `maxHealth`) and never lower
+  health that is above `maxHealth`. Only shop health purchases may exceed `maxHealth`.
+- Damage subtracts from actual health, including above `maxHealth`. Health at or below 0 means
+  dead (stored as 0).
 - The start tile counts as visited and has no contents. The exit has no contents.
 - An illegal move (wall, closed direction or finished episode) changes nothing.
 
@@ -78,11 +83,21 @@ Order of events in one move:
 3. Pay the time cost and move.
 4. If this is the exit, status becomes `Escaped`. Stop. (Arriving with 0 time left succeeds.)
 5. If time left is 0, status becomes `Collapsed`. Stop. No tile effects apply.
-6. Apply the environment, clamp to `maxHealth`, and stop as `Dead` if health reaches 0.
-7. If unvisited, mark visited, apply the encounter, clamp, stop as `Dead` if health reaches 0, then collect the gold.
+6. Apply the environment (healing only below `maxHealth` and capped there; damage from actual health), and stop as `Dead` if health reaches 0.
+7. If unvisited, mark visited, apply the encounter the same way, stop as `Dead` if health reaches 0, then collect the gold.
 8. If no legal move leaves this tile, time left becomes 0 and status becomes `Collapsed`.
 
 Score is `gold + kEscapeBonus` (`gold + 1`) when `status == Status::Escaped`, otherwise 0.
+
+### Shops
+
+A shop sits on an empty floor tile (never the start or exit) and sells limited stock of extra
+time and health for gold. Purchases happen only while exploring and standing on the shop tile,
+spend no time, and are never automatic: arriving at a shop with 0 time left still collapses
+before anything can be bought. Each offer has a starting price, a `priceStep` added after each
+unit bought, and a stock limit (up to 8). Health purchases are added in full and may push
+`health` above `maxHealth` (even when already at or above `maxHealth`, saturating at `INT_MAX`);
+time purchases may push `timeLeft` above `timeLimit`. Spent gold is removed from the final score.
 
 ## Using the engine from code
 
@@ -106,7 +121,10 @@ connected and the caves spread over the whole map. Walls are then placed around
 the floor. Layout settings are in `RandomWalkConfig` in
 `src/world/RandomWalkGenerator.h`. Level tuning (health, costs, hazards,
 springs, monsters, potions, gold and time slack) is in `LevelConfig` in
-`src/sim/LevelGenerator.h`.
+`src/sim/LevelGenerator.h`. Optional shops are configured in `ShopConfig` on
+`LevelConfig::shops` (disabled by default in `generateLevel`; enabled by
+`gameLevelConfig()` for the playable game). Shops use their own seeded random
+stream so enabling them leaves the rest of the dungeon unchanged.
 
 To see the layout generator's output as text:
 

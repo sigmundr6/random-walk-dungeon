@@ -26,10 +26,58 @@ std::string formatCostWord(int cost) {
 }
 
 std::string formatLastMove(const LastMove& m) {
+    if (m.boughtItem) {
+        const char* what = *m.boughtItem == ShopItem::Time ? "time" : "HP";
+        return "Bought " + std::to_string(m.boughtAmount) + " " + what + " for " +
+               std::to_string(m.goldSpent) + " gold";
+    }
     std::string result = std::to_string(m.timeSpent) + " time";
     if (m.healthDelta != 0) result += ", " + formatSigned(m.healthDelta) + " HP";
     if (m.goldGained != 0) result += ", +" + std::to_string(m.goldGained) + " gold";
     return result;
+}
+
+bool isShopSoldOut(const Level& level, const State& state, int shopIdx) {
+    if (shopIdx < 0 || static_cast<std::size_t>(shopIdx) >= level.shops().size()) return true;
+    const Shop& shop = level.shops()[static_cast<std::size_t>(shopIdx)];
+    for (int i = 0; i < kShopItems; ++i) {
+        const int bought = state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + i)];
+        if (bought < shop.offers[static_cast<std::size_t>(i)].stock) return false;
+    }
+    return true;
+}
+
+const char* shopItemUnit(ShopItem item) { return item == ShopItem::Time ? "time" : "HP"; }
+
+std::string formatShopTooltipLine(const Level& level, const State& state, int shopIdx,
+                                  ShopItem item) {
+    const int itemIdx = static_cast<int>(item);
+    const ShopOffer& offer =
+        level.shops()[static_cast<std::size_t>(shopIdx)].offers[static_cast<std::size_t>(itemIdx)];
+    const int bought = state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + itemIdx)];
+    const int left = offer.stock - bought;
+    if (left <= 0) {
+        if (offer.amount > 0) {
+            return "+" + std::to_string(offer.amount) + " " + shopItemUnit(item) + ": sold out";
+        }
+        return std::string(item == ShopItem::Time ? "Time" : "HP") + ": sold out";
+    }
+    const int price = level.nextPrice(state, shopIdx, item);
+    return "+" + std::to_string(offer.amount) + " " + shopItemUnit(item) + ": " +
+           std::to_string(price) + " gold (" + std::to_string(left) + " left)";
+}
+
+std::string shopDisabledReason(const Level& level, const State& state, int shopIdx, ShopItem item) {
+    const int itemIdx = static_cast<int>(item);
+    const ShopOffer& offer =
+        level.shops()[static_cast<std::size_t>(shopIdx)].offers[static_cast<std::size_t>(itemIdx)];
+    const int bought = state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + itemIdx)];
+    if (bought >= offer.stock) return "sold out";
+    const int price = level.nextPrice(state, shopIdx, item);
+    if (state.gold < price) {
+        return "need " + std::to_string(price - state.gold) + " more gold";
+    }
+    return {};
 }
 
 std::optional<Direction> adjacentDirection(Position from, Position to) {
@@ -64,8 +112,29 @@ Rectangle Hud::minimapRect(Rectangle panelRect, const Dungeon& dungeon) const {
     return {x, static_cast<float>(kMinimapTop), mmW, mmH};
 }
 
+ShopBarLayout Hud::shopBarLayout(Rectangle mapRect) const {
+    constexpr float kOuterPad = 8.0f;
+    constexpr float kBottomMargin = 12.0f;
+    constexpr float kGap = 10.0f;
+    constexpr float kBtnH = 44.0f;
+    constexpr float kDesiredBarW = 640.0f;
+
+    const float maxBarW = std::max(240.0f, mapRect.width - 24.0f);
+    const float barW = std::min(kDesiredBarW, maxBarW);
+    const float barH = kBtnH + kOuterPad * 2.0f;
+    const float barX = std::floor(mapRect.x + (mapRect.width - barW) * 0.5f);
+    const float barY = std::floor(mapRect.y + mapRect.height - barH - kBottomMargin);
+
+    const float btnW = std::floor((barW - kOuterPad * 2.0f - kGap) * 0.5f);
+    ShopBarLayout layout;
+    layout.barRect = {barX, barY, barW, barH};
+    layout.buttons[0] = {barX + kOuterPad, barY + kOuterPad, btnW, kBtnH};
+    layout.buttons[1] = {barX + kOuterPad + btnW + kGap, barY + kOuterPad, btnW, kBtnH};
+    return layout;
+}
+
 void Hud::drawBar(int x, int y, int width, const char* label, int value, int maximum,
-                  Color healthy, const Text& text) const {
+                  Color healthy, const Text& text, std::optional<Color> overfill) const {
     const std::string numbers = std::to_string(value) + " / " + std::to_string(maximum);
     const float fraction = maximum > 0 ? static_cast<float>(value) / static_cast<float>(maximum)
                                        : 0.0f;
@@ -87,6 +156,16 @@ void Hud::drawBar(int x, int y, int width, const char* label, int value, int max
         const Rectangle bar{static_cast<float>(x), static_cast<float>(barY), fillW,
                             static_cast<float>(kBarH)};
         DrawRectangleRounded(bar, 0.45f, 4, fill);
+        if (overfill && value > maximum && maximum > 0) {
+            const float extraFraction =
+                static_cast<float>(value - maximum) / static_cast<float>(value);
+            const float extraW = std::clamp(static_cast<float>(width) * extraFraction, 4.0f,
+                                            static_cast<float>(width));
+            const Rectangle overBar{static_cast<float>(x + width) - extraW,
+                                    static_cast<float>(barY), extraW,
+                                    static_cast<float>(kBarH)};
+            DrawRectangleRounded(overBar, 0.45f, 4, *overfill);
+        }
     }
 }
 
@@ -139,6 +218,19 @@ void Hud::drawMinimap(Rectangle rect, Rectangle mapRect, const Level& level, con
         }
     }
 
+    // Shops are few and worth planning around, so their markers are larger than a tile.
+    for (std::size_t i = 0; i < level.shops().size(); ++i) {
+        const Position pos = level.shops()[i].position;
+        const float side = std::max(6.0f, scaleX);
+        const float cx = rect.x + (static_cast<float>(pos.x) + 0.5f) * scaleX;
+        const float cy = rect.y + (static_cast<float>(pos.y) + 0.5f) * scaleY;
+        DrawRectangleRec({cx - side * 0.5f - 1.0f, cy - side * 0.5f - 1.0f, side + 2.0f, side + 2.0f},
+                         Theme::kMinimapBg);
+        DrawRectangleRec({cx - side * 0.5f, cy - side * 0.5f, side, side},
+                         isShopSoldOut(level, state, static_cast<int>(i)) ? Theme::kShopSoldOut
+                                                                          : Theme::kShopMinimap);
+    }
+
     // Adventurer marker slightly larger than a single minimap tile so it is easy to spot.
     const float playerCx = rect.x + (static_cast<float>(state.position.x) + 0.5f) * scaleX;
     const float playerCy = rect.y + (static_cast<float>(state.position.y) + 0.5f) * scaleY;
@@ -160,10 +252,10 @@ void Hud::drawMinimap(Rectangle rect, Rectangle mapRect, const Level& level, con
 }
 
 void Hud::drawLegend(int x, int y, int width, int availableHeight, const Text& text) const {
-    const int headerH = 20;
-    const bool roomForAll = availableHeight >= headerH + 9 * 22;
-    const int itemCount = roomForAll ? 9 : 7;
-    const int rowH = roomForAll ? 22 : 20;
+    const int headerH = availableHeight >= 20 + 10 * 22 ? 20 : 18;
+    const bool roomForAll = availableHeight >= 20 + 10 * 22;
+    const int itemCount = roomForAll ? 10 : 8;
+    const int rowH = roomForAll ? 22 : (availableHeight >= headerH + 8 * 20 ? 20 : 17);
     const int needed = headerH + itemCount * rowH;
     // Drop the legend first when vertical space gets tight so nothing overlaps.
     if (availableHeight < needed) return;
@@ -188,13 +280,17 @@ void Hud::drawLegend(int x, int y, int width, int availableHeight, const Text& t
         DrawRectangle(static_cast<int>(cx - 7), static_cast<int>(cy - 7), 14, 14, Theme::kExit);
         Icons::drawDoor(cx, cy + 1.0f, 7.0f, 9.0f);
     });
+    drawRow("Shop (buy with gold)", [](float cx, float cy) {
+        DrawRectangle(static_cast<int>(cx - 7), static_cast<int>(cy - 7), 14, 14, Theme::kShop);
+        Icons::drawShop(cx, cy, 11.0f, false);
+    });
     drawRow("Hazard (every entry)", [](float cx, float cy) {
-        DrawRectangle(static_cast<int>(cx - 8), static_cast<int>(cy - 8), 16, 16, Theme::kHazard);
-        Icons::drawRepeat(cx, cy, 11.0f, Theme::kHazardIcon);
+        DrawRectangle(static_cast<int>(cx - 7), static_cast<int>(cy - 7), 14, 14, Theme::kHazard);
+        Icons::drawRepeat(cx, cy, 10.0f, Theme::kHazardIcon);
     });
     drawRow("Spring (every entry)", [](float cx, float cy) {
-        DrawRectangle(static_cast<int>(cx - 8), static_cast<int>(cy - 8), 16, 16, Theme::kSpring);
-        Icons::drawRepeat(cx, cy, 11.0f, Theme::kSpringIcon);
+        DrawRectangle(static_cast<int>(cx - 7), static_cast<int>(cy - 7), 14, 14, Theme::kSpring);
+        Icons::drawRepeat(cx, cy, 10.0f, Theme::kSpringIcon);
     });
     drawRow("One-way passage", [](float cx, float cy) {
         Icons::drawOneWayArrow(cx - 16.0f, cy - 8.0f, 16.0f, Direction::Right, 0.0f);
@@ -226,7 +322,9 @@ void Hud::drawControls(int x, int topY, int width, const Text& text) const {
     text.draw("R: restart", x, y, 12, Theme::kTextSecondary);
     text.draw("N: new dungeon", col2X, y, 12, Theme::kTextSecondary);
     y += kStep;
-    text.draw("Esc: quit", x, y, 12, Theme::kTextSecondary);
+    text.draw("1 / 2: buy at a shop", x, y, 12, Theme::kTextSecondary);
+    const char* escText = "Esc: quit";
+    text.draw(escText, x + width - text.measureWidth(escText, 12), y, 12, Theme::kTextSecondary);
 }
 
 void Hud::drawPanel(Rectangle panelRect, Rectangle mapRect, const Level& level, const State& state,
@@ -242,7 +340,8 @@ void Hud::drawPanel(Rectangle panelRect, Rectangle mapRect, const Level& level, 
 
     // 1. Time and health bars.
     drawBar(x, 12, innerW, "Time", state.timeLeft, level.timeLimit(), Theme::kTimeHealthy, text);
-    drawBar(x, 51, innerW, "Health", state.health, level.maxHealth(), Theme::kHealthHealthy, text);
+    drawBar(x, 51, innerW, "Health", state.health, level.maxHealth(), Theme::kHealthHealthy, text,
+            Theme::kHealthOver);
 
     DrawLine(x, 88, x + innerW, 88, Theme::kPanelDivider);
 
@@ -261,6 +360,13 @@ void Hud::drawPanel(Rectangle panelRect, Rectangle mapRect, const Level& level, 
         const std::string line = formatLastMove(*lastMove);
         if (text.measureWidth(line.c_str(), 14) <= innerW) {
             text.draw(line.c_str(), x, 146, 14, Theme::kTextPrimary);
+        } else if (lastMove->boughtItem) {
+            const char* what = *lastMove->boughtItem == ShopItem::Time ? "time" : "HP";
+            const std::string line1 =
+                "Bought " + std::to_string(lastMove->boughtAmount) + " " + what;
+            const std::string line2 = "for " + std::to_string(lastMove->goldSpent) + " gold";
+            text.draw(line1.c_str(), x, 146, 14, Theme::kTextPrimary);
+            text.draw(line2.c_str(), x, 163, 14, Theme::kTextPrimary);
         } else {
             const std::string line1 = std::to_string(lastMove->timeSpent) + " time";
             std::string line2;
@@ -306,22 +412,38 @@ void Hud::drawTooltip(Rectangle mapRect, const Level& level, const State& state,
     const bool visited = state.visited[level.index(target)];
     const bool isPlayer = target == state.position;
     const bool isExit = target == level.exit();
+    const int shopIdx = level.shopAt(target);
 
-    const char* title = isPlayer          ? "You are here"
+    const char* title = shopIdx >= 0      ? "Shop"
+                        : isPlayer        ? "You are here"
                         : isExit          ? "Exit"
                         : c.environment < 0 ? "Hazard"
                         : c.environment > 0 ? "Spring"
-                                          : "Floor";
+                                            : "Floor";
 
     std::vector<TooltipLine> lines;
     lines.push_back({title, Theme::kTextPrimary, 16});
 
+    if (shopIdx >= 0) {
+        for (int i = 0; i < kShopItems; ++i) {
+            const ShopItem item = static_cast<ShopItem>(i);
+            const ShopOffer& offer =
+                level.shops()[static_cast<std::size_t>(shopIdx)].offers[static_cast<std::size_t>(i)];
+            const int bought =
+                state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + i)];
+            const Color color = bought >= offer.stock ? Theme::kTextMuted : Theme::kShopText;
+            lines.push_back({formatShopTooltipLine(level, state, shopIdx, item), color, 14});
+        }
+    }
+
+    const bool fullOrOver = state.health >= level.maxHealth();
     if (!visited && c.encounter < 0) {
         lines.push_back(
             {"Monster: " + formatSigned(c.encounter) + " HP, once", Theme::kMonsterText, 14});
     } else if (!visited && c.encounter > 0) {
-        lines.push_back(
-            {"Potion: " + formatSigned(c.encounter) + " HP, once", Theme::kPotionText, 14});
+        lines.push_back({"Potion: " + formatSigned(c.encounter) + " HP, once" +
+                             (fullOrOver ? " (no effect at full health)" : ""),
+                         Theme::kPotionText, 14});
     }
     if (!visited && c.gold > 0) {
         lines.push_back({"Gold: " + std::to_string(c.gold) + ", once", Theme::kGoldText, 14});
@@ -330,7 +452,8 @@ void Hud::drawTooltip(Rectangle mapRect, const Level& level, const State& state,
         lines.push_back({"Hazard: " + formatSigned(c.environment) + " HP, every entry",
                          Theme::kMonsterText, 14});
     } else if (c.environment > 0) {
-        lines.push_back({"Spring: " + formatSigned(c.environment) + " HP, every entry",
+        lines.push_back({"Spring: " + formatSigned(c.environment) + " HP, every entry" +
+                             (fullOrOver ? " (no effect at full health)" : ""),
                          Theme::kPotionText, 14});
     }
 
@@ -378,6 +501,64 @@ void Hud::drawTooltip(Rectangle mapRect, const Level& level, const State& state,
     for (const TooltipLine& line : lines) {
         text.draw(line.text.c_str(), x + kPad, lineY, line.size, line.color);
         lineY += line.size + kGap;
+    }
+}
+
+void Hud::drawShopBar(Rectangle mapRect, const Level& level, const State& state, Vector2 cursor,
+                      const Text& text) const {
+    if (state.status != Status::Exploring) return;
+    const int shopIdx = level.shopAt(state.position);
+    if (shopIdx < 0) return;
+
+    const ShopBarLayout layout = shopBarLayout(mapRect);
+    DrawRectangleRounded(layout.barRect, 0.16f, 6, Theme::kShopBarBg);
+    DrawRectangleRoundedLinesEx(layout.barRect, 0.16f, 6, 1.5f, Theme::kShopBarBorder);
+
+    const Shop& shop = level.shops()[static_cast<std::size_t>(shopIdx)];
+    for (int i = 0; i < kShopItems; ++i) {
+        const ShopItem item = static_cast<ShopItem>(i);
+        const ShopOffer& offer = shop.offers[static_cast<std::size_t>(i)];
+        const int bought = state.purchases[static_cast<std::size_t>(shopIdx * kShopItems + i)];
+        const int left = offer.stock - bought;
+        const int price = level.nextPrice(state, shopIdx, item);
+        const bool enabled = level.canBuy(state, item);
+        const Rectangle btn = layout.buttons[static_cast<std::size_t>(i)];
+        const bool hovered = enabled && CheckCollisionPointRec(cursor, btn);
+
+        const Color bg = !enabled  ? Theme::kShopBtnDisabledBg
+                         : hovered ? Theme::kShopBtnHover
+                                   : Theme::kShopBtnBg;
+        const Color border = enabled ? Theme::kShopBtnBorder : Theme::kShopBtnDisabledBorder;
+        DrawRectangleRounded(btn, 0.18f, 4, bg);
+        DrawRectangleRoundedLinesEx(btn, 0.18f, 4, 1.0f, border);
+
+        const std::string key = std::to_string(i + 1);
+        const int cx = static_cast<int>(btn.x + btn.width * 0.5f);
+        const int cy = static_cast<int>(btn.y + btn.height * 0.5f);
+        const int maxTextW = static_cast<int>(btn.width) - 16;
+
+        if (enabled) {
+            const std::string label = key + "  +" + std::to_string(offer.amount) + " " +
+                                      shopItemUnit(item) + "  " + std::to_string(price) +
+                                      " gold  (" + std::to_string(left) + " left)";
+            const int fontSize = text.measureWidth(label.c_str(), 14) <= maxTextW ? 14 : 12;
+            text.drawCentered(label.c_str(), cx, cy, fontSize, Theme::kTextPrimary);
+        } else {
+            std::string mainLine;
+            if (left <= 0) {
+                mainLine = offer.amount > 0
+                               ? key + "  +" + std::to_string(offer.amount) + " " +
+                                     shopItemUnit(item)
+                               : key + "  " + (item == ShopItem::Time ? "Time" : "HP");
+            } else {
+                mainLine = key + "  +" + std::to_string(offer.amount) + " " + shopItemUnit(item) +
+                           "  " + std::to_string(price) + " gold";
+            }
+            const std::string reason = shopDisabledReason(level, state, shopIdx, item);
+            const int mainSize = text.measureWidth(mainLine.c_str(), 14) <= maxTextW ? 14 : 12;
+            text.drawCentered(mainLine.c_str(), cx, cy - 8, mainSize, Theme::kTextMuted);
+            text.drawCentered(reason.c_str(), cx, cy + 9, 12, Theme::kTextMuted);
+        }
     }
 }
 
