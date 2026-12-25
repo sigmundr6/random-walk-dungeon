@@ -343,7 +343,7 @@ levels (seeds from 0). Search uses 4 look-aheads per choice (`--sims 4 --top 4 -
 | medium | 1,000 | 106.7% | 110.3% | 107.9% | 110.8% |
 | large | 1,000 | 116.3% | 124.7% | 120.4% | 127.3% |
 | full | 200 | 124.8% | 136.8% | 131.5% | 141.1% |
-| tight (never trained) | 200 | 121.5% | 133.3% | 128.3% | 137.7% |
+| tight (half the time) | 200 | 121.5% | 133.3% | 128.3% | 137.7% |
 | deadly (never trained) | 200 | 125.0% | 140.0% | 133.5% | 146.3% |
 | loose (never trained) | 200 | 121.2% | 131.8% | 126.8% | 135.8% |
 | huge (never trained) | 200 | 124.5% | 138.6% | 131.2% | 143.3% |
