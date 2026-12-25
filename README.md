@@ -328,6 +328,35 @@ DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python
 DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name search_train --vary-conditions --resume
 ```
 
+##### Results of look-ahead search and of training on it
+
+The network was trained for 10 hours (5.7 million destination choices) on what the search found,
+starting from the destination-choice network. The table compares both networks, each playing alone
+and with search. Scores are total score as a percentage of the greedy player's on the same unseen
+levels (seeds from 0). Search uses 4 look-aheads per choice (`--sims 4 --top 4 --leaf playout
+--backup max`), a setting picked on separate practice levels.
+
+| Stage | Levels | Old network | Old + search | New network | New + search |
+|---|---|---|---|---|---|
+| tiny | 1,000 | 100.4% | 100.7% | 99.8% | 100.7% |
+| small | 1,000 | 102.6% | 104.0% | 102.8% | 104.0% |
+| medium | 1,000 | 106.7% | 110.3% | 107.9% | 110.8% |
+| large | 1,000 | 116.3% | 124.7% | 120.4% | 127.3% |
+| full | 200 | 124.8% | 136.8% | 131.5% | 141.1% |
+| tight (never trained) | 200 | 121.5% | 133.3% | 128.3% | 137.7% |
+| deadly (never trained) | 200 | 125.0% | 140.0% | 133.5% | 146.3% |
+| loose (never trained) | 200 | 121.2% | 131.8% | 126.8% | 135.8% |
+| huge (never trained) | 200 | 124.5% | 138.6% | 131.2% | 143.3% |
+
+- Every run escaped alive. On tiny levels, where the exact solver gives the best possible score,
+  both networks with search matched its total over the 1,000 levels.
+- On small levels, training made no difference once search was used (50.78 before, 50.74 after).
+- Playing alone, the new network was slightly worse than the old one on tiny levels (99.1% of the
+  best possible score, down from 99.8%).
+- Thinking time per choice, one game at a time on an RTX 5080, measured with the old network:
+  about 0.01 s without search; with search 0.02 s on tiny, 0.07 s on small, 0.14 s on medium,
+  0.42 s on large and tight, and 0.9 s on full and deadly. Loose and huge were not timed.
+
 ## Layout
 
 - `src/world`: the tile grid, deterministic RNG and cave generator
