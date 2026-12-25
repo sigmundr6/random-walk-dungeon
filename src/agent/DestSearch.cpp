@@ -229,6 +229,17 @@ void DestSearch::setShopFraction(double fraction) {
     config_.shopFraction = fraction;
 }
 
+void DestSearch::setShopOverrides(const ShopOverrides& overrides) {
+    if (!evalMode_) {
+        throw std::invalid_argument("Cannot set shop overrides outside evaluation mode");
+    }
+    if (hasReset_) {
+        throw std::invalid_argument("Cannot set shop overrides after reset");
+    }
+    validateShopOverrides(overrides);
+    shopOverrides_ = overrides;
+}
+
 std::uint64_t DestSearch::nextSeed(GameState& g) {
     constexpr std::uint64_t kSpan = std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
     return kMinTrainSeed + (splitMix64(g.rngState) % kSpan);
@@ -256,7 +267,8 @@ void DestSearch::startEpisode(GameState& g, std::int32_t stage, std::uint64_t le
     const double shopFrac = evalMode_ ? 0.0 : config_.shopFraction;
     g.episodeVaryConditions = vary;
     g.episodeShopFraction = shopFrac;
-    const State initial = g.core.loadLevel(stage, levelSeed, vary, shopFrac);
+    const ShopOverrides* overrides = evalMode_ ? &shopOverrides_ : nullptr;
+    const State initial = g.core.loadLevel(stage, levelSeed, vary, shopFrac, overrides);
     g.rewardScale = std::sqrt(25.0f + static_cast<float>(g.core.cache.totalGold));
     g.moves = 0;
     g.decisions = 0;

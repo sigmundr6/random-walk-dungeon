@@ -1140,6 +1140,156 @@ void testPairMatrixSharedTileAndStandingOnShop() {
     std::cout << "[ok] testPairMatrixSharedTileAndStandingOnShop\n";
 }
 
+void testShopOverrides() {
+    const std::vector<EvalEpisodeSpec> specs = {
+        {static_cast<int>(Stage::ShopSmall), 101},
+        {static_cast<int>(Stage::ShopMedium), 102},
+        {static_cast<int>(Stage::Medium), 102},
+    };
+    const int n = static_cast<int>(specs.size());
+
+    // 1. Default overrides match no overrides bit-for-bit on levels, masks, features, and scores.
+    auto runEnv = [&](const ShopOverrides* ov) {
+        DestEnv env(n, 2, specs);
+        if (ov) env.setShopOverrides(*ov);
+        DestBuffers buf(n);
+        env.reset(buf.near.data(), buf.far.data(), buf.nums.data(), buf.mask.data(),
+                  buf.cand.data(), buf.pair.data(), buf.cell.data());
+        std::vector<std::uint8_t> initMask = buf.mask;
+        std::vector<float> initCand = buf.cand;
+        std::vector<std::size_t> shopCounts(n);
+        for (int i = 0; i < n; ++i) {
+            shopCounts[static_cast<std::size_t>(i)] = env.envLevel(i).shops().size();
+        }
+        std::vector<std::int32_t> scores(n, -1);
+        std::vector<std::int32_t> tBought(n, 0);
+        std::vector<std::int32_t> hBought(n, 0);
+        std::vector<std::int32_t> status(n, 0);
+        std::vector<std::int32_t> tBoughtStep(n, 0);
+        std::vector<std::int32_t> hBoughtStep(n, 0);
+        std::vector<bool> finished(n, false);
+        for (int step = 0; step < 200; ++step) {
+            std::vector<std::int32_t> actions(n, 0);
+            for (int i = 0; i < n; ++i) {
+                if (finished[static_cast<std::size_t>(i)]) continue;
+                const std::uint8_t* m = buf.mask.data() + static_cast<std::size_t>(i) * kDestSlots;
+                int pick = 0;
+                for (int s = kDestSlots - 1; s >= 25; --s) {
+                    if (m[s]) { pick = s; break; }
+                }
+                if (pick == 0 && m[1]) pick = 1;
+                actions[static_cast<std::size_t>(i)] = pick;
+                if (ov && ov->buyingDisabled) {
+                    for (int s = 0; s < kDestSlots; ++s) {
+                        if (m[s]) check(env.envSlotItem(i, s) == -1, "buyingDisabled slotItem == -1");
+                    }
+                }
+            }
+            DestStepBuffers view = buf.stepView();
+            view.infoTimeUnitsBought = tBoughtStep.data();
+            view.infoHealthUnitsBought = hBoughtStep.data();
+            env.step(actions.data(), view);
+            for (int i = 0; i < n; ++i) {
+                if (buf.dones[static_cast<std::size_t>(i)] && !finished[static_cast<std::size_t>(i)]) {
+                    finished[static_cast<std::size_t>(i)] = true;
+                    scores[static_cast<std::size_t>(i)] = buf.score[static_cast<std::size_t>(i)];
+                    tBought[static_cast<std::size_t>(i)] = tBoughtStep[static_cast<std::size_t>(i)];
+                    hBought[static_cast<std::size_t>(i)] = hBoughtStep[static_cast<std::size_t>(i)];
+                    status[static_cast<std::size_t>(i)] = buf.status[static_cast<std::size_t>(i)];
+                }
+            }
+            bool allDone = true;
+            for (bool f : finished) allDone = allDone && f;
+            if (allDone) break;
+        }
+        return std::tuple{initMask, initCand, shopCounts, scores, tBought, hBought, status};
+    };
+
+    const auto base = runEnv(nullptr);
+    const ShopOverrides defaults;
+    const auto withDefaults = runEnv(&defaults);
+    check(base == withDefaults, "DestEnv default ShopOverrides matches no overrides");
+
+    // 2. Changed stock/amount/price show up in the loaded level (and plain stage stays empty).
+    {
+        ShopOverrides custom;
+        custom.timeStock = 5;
+        custom.healthStock = 4;
+        custom.timeAmountFraction = 0.5;
+        custom.healthAmountFraction = 0.6;
+        custom.priceScale = 2.0;
+        custom.floorPerShop = 100;
+        DestEnv env(n, 2, specs);
+        env.setShopOverrides(custom);
+        DestBuffers buf(n);
+        env.reset(buf.near.data(), buf.far.data(), buf.nums.data(), buf.mask.data(),
+                  buf.cand.data(), buf.pair.data(), buf.cell.data());
+
+        DestEnv refEnv(n, 2, specs);
+        DestBuffers refBuf(n);
+        refEnv.reset(refBuf.near.data(), refBuf.far.data(), refBuf.nums.data(), refBuf.mask.data(),
+                     refBuf.cand.data(), refBuf.pair.data(), refBuf.cell.data());
+
+        check(!env.envLevel(1).shops().empty(), "custom shop_medium has shops");
+        check(env.envLevel(2).shops().empty(), "plain medium still has no shops");
+        const auto& shop = env.envLevel(1).shops()[0];
+        const auto& refShop = refEnv.envLevel(1).shops()[0];
+        check(shop.offers[0].stock == 5, "custom timeStock applied");
+        check(shop.offers[1].stock == 4, "custom healthStock applied");
+        check(shop.offers[0].amount > refShop.offers[0].amount, "custom timeAmountFraction applied");
+        check(shop.offers[1].amount > refShop.offers[1].amount, "custom healthAmountFraction applied");
+        check(shop.offers[0].price > refShop.offers[0].price, "custom priceScale applied");
+        check(env.envLevel(1).shops().size() >= refEnv.envLevel(1).shops().size(),
+              "custom floorPerShop applied");
+    }
+
+    // 3. buyingDisabled: no item slots, zero purchases, all escape.
+    {
+        ShopOverrides noBuy;
+        noBuy.buyingDisabled = true;
+        const auto res = runEnv(&noBuy);
+        const auto& tBought = std::get<4>(res);
+        const auto& hBought = std::get<5>(res);
+        const auto& status = std::get<6>(res);
+        for (int i = 0; i < n; ++i) {
+            check(tBought[static_cast<std::size_t>(i)] == 0, "buyingDisabled time purchases == 0");
+            check(hBought[static_cast<std::size_t>(i)] == 0, "buyingDisabled health purchases == 0");
+            check(status[static_cast<std::size_t>(i)] == static_cast<int>(Status::Escaped),
+                  "buyingDisabled escaped");
+        }
+    }
+
+    // 4. Setter rejects training mode, after reset, and bad values.
+    {
+        DestEnv trainEnv(2, 1, 7, {0.0f, 1.0f});
+        bool threw = false;
+        try { trainEnv.setShopOverrides(ShopOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestEnv setShopOverrides throws in training mode");
+
+        DestEnv evalEnv(1, 1, {{static_cast<int>(Stage::ShopSmall), 5}});
+        ShopOverrides bad;
+        bad.timeStock = 9;
+        threw = false;
+        try { evalEnv.setShopOverrides(bad); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestEnv setShopOverrides throws on bad timeStock");
+
+        bad = ShopOverrides{};
+        bad.priceScale = 0.0;
+        threw = false;
+        try { evalEnv.setShopOverrides(bad); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestEnv setShopOverrides throws on bad priceScale");
+
+        DestBuffers buf(1);
+        evalEnv.reset(buf.near.data(), buf.far.data(), buf.nums.data(), buf.mask.data(),
+                      buf.cand.data(), buf.pair.data(), buf.cell.data());
+        threw = false;
+        try { evalEnv.setShopOverrides(ShopOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestEnv setShopOverrides throws after reset");
+    }
+
+    std::cout << "[ok] testShopOverrides\n";
+}
+
 int main() {
     testGreedyEquivalence();
     testRandomValidChoices();
@@ -1148,6 +1298,7 @@ int main() {
     testOverMaxHealthSafeRoutes();
     testShopPurchasesManualReplayAndSafety();
     testPairMatrixSharedTileAndStandingOnShop();
+    testShopOverrides();
     benchmarkLargeAndFull();
     if (failures == 0) {
         std::cout << "All DestEnv tests passed.\n";

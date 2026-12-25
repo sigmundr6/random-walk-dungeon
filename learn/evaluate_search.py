@@ -46,6 +46,7 @@ def evaluate_search_stage(
     seed: int = 1,
     single_levels: int = 5,
     per_level_out: list[dict[str, Any]] | None = None,
+    shop_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     seeds_all = [seed_start + i for i in range(levels)]
     stages_all = [stage] * levels
@@ -70,6 +71,7 @@ def evaluate_search_stage(
         device=device,
         use_bf16=use_bf16,
         channels_last=channels_last,
+        shop_overrides=shop_overrides,
     )
     eval_sec = time.perf_counter() - t0
 
@@ -88,6 +90,7 @@ def evaluate_search_stage(
             device=device,
             use_bf16=use_bf16,
             channels_last=channels_last,
+            shop_overrides=shop_overrides,
         )
         single_sec = time.perf_counter() - t1
         single_decs = int(res_single["total_decisions"])
@@ -229,6 +232,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional per-level CSV output path (stage, seed, score, greedy, shop/survival stats)",
     )
+    p.add_argument(
+        "--shop-set",
+        nargs="+",
+        metavar="KEY=VALUE",
+        default=None,
+        help="Override shop settings (e.g. price_scale=1.5 time_stock=1)",
+    )
+    p.add_argument(
+        "--no-buying",
+        action="store_true",
+        help="Keep shops visible in observations/levels but disable buying candidates",
+    )
     return p.parse_args(argv)
 
 
@@ -247,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{args.seed_start + args.levels - 1}])"
     )
 
+    shop_overrides = dest_env.parse_shop_overrides(args.shop_set, no_buying=args.no_buying)
     results: list[dict[str, Any]] = []
     per_level_rows: list[dict[str, Any]] | None = [] if args.per_level_csv else None
     for stage in args.stages:
@@ -266,6 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             channels_last=args.channels_last,
             max_nodes=args.max_nodes,
             per_level_out=per_level_rows,
+            shop_overrides=shop_overrides,
         )
         results.append(r)
 

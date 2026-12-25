@@ -110,6 +110,7 @@ public:
     void setStageWeights(const float* weights, int count);
     void setVaryConditions(bool vary);
     void setShopFraction(double fraction);
+    void setShopOverrides(const ShopOverrides& overrides);
 
     void reset();
 
@@ -328,6 +329,7 @@ private:
     bool evalMode_ = false;
     bool hasReset_ = false;
     DestSearchConfig config_;
+    ShopOverrides shopOverrides_{};
 
     std::vector<double> stageCdf_;
     std::vector<EvalEpisodeSpec> evalSpecs_;

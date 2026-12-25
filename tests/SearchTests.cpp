@@ -1141,6 +1141,121 @@ void testShopTinyOptimality() {
     }
 }
 
+void testSearchShopOverrides() {
+    std::cout << "testSearchShopOverrides..." << std::endl;
+    const std::vector<EvalEpisodeSpec> specs = {
+        {static_cast<int>(Stage::ShopSmall), 301},
+        {static_cast<int>(Stage::ShopMedium), 302},
+    };
+    const int n = static_cast<int>(specs.size());
+
+    auto runSearch = [&](const ShopOverrides* ov) {
+        DestSearchConfig cfg;
+        cfg.sims = 8;
+        cfg.topM = 6;
+        cfg.leafMode = DestLeafMode::Playout;
+        cfg.backupMode = DestBackupMode::Max;
+        cfg.gumbelScale = 0.0f;
+        DestSearch search(n, 2, cfg, specs);
+        if (ov) search.setShopOverrides(*ov);
+        search.reset();
+        SearchBuffersStorage buf(n);
+        int done = 0;
+        int prev = 0;
+        bool sawInitCand = false;
+        std::vector<float> initCand;
+        std::vector<std::uint8_t> initMask;
+        std::vector<int> scores(n, -1);
+        std::vector<int> status(n, 0);
+        std::vector<int> tBought(n, 0);
+        std::vector<int> hBought(n, 0);
+        while (done < n) {
+            search.advance(prev, prev ? buf.logits.data() : nullptr,
+                           prev ? buf.values.data() : nullptr, buf.view());
+            if (!sawInitCand && buf.evalCount == n) {
+                sawInitCand = true;
+                initMask.assign(buf.evalMask.begin(), buf.evalMask.begin() + n * kDestSlots);
+                initCand.assign(buf.evalCand.begin(), buf.evalCand.begin() + n * kDestCandElements);
+            }
+            for (int r = 0; r < buf.doneCount; ++r) {
+                const int gid = buf.doneGameIds[static_cast<std::size_t>(r)];
+                scores[static_cast<std::size_t>(gid)] = buf.doneScore[static_cast<std::size_t>(r)];
+                status[static_cast<std::size_t>(gid)] = buf.doneStatus[static_cast<std::size_t>(r)];
+                tBought[static_cast<std::size_t>(gid)] =
+                    buf.doneTimeUnitsBought[static_cast<std::size_t>(r)];
+                hBought[static_cast<std::size_t>(gid)] =
+                    buf.doneHealthUnitsBought[static_cast<std::size_t>(r)];
+                ++done;
+            }
+            if (buf.evalCount > 0) {
+                for (int r = 0; r < buf.evalCount; ++r) {
+                    const float* cRow = buf.evalCand.data() + static_cast<std::size_t>(r) * kDestCandElements;
+                    const std::uint8_t* mRow = buf.evalMask.data() + static_cast<std::size_t>(r) * kDestSlots;
+                    float* lRow = buf.logits.data() + static_cast<std::size_t>(r) * kDestSlots;
+                    std::fill_n(lRow, kDestSlots, 0.0f);
+                    for (int s = 0; s < kDestSlots; ++s) {
+                        const float* f = cRow + static_cast<std::size_t>(s) * kDestFeatures;
+                        if (ov && ov->buyingDisabled && mRow[s]) {
+                            check(f[18] == 0.0f, "buyingDisabled: no is_shop candidate in search");
+                        }
+                        if (f[18] > 0.5f) lRow[s] = 5.0f;  // favor shops if present
+                        else if (s == 1) lRow[s] = 2.0f;
+                    }
+                    buf.values[static_cast<std::size_t>(r)] = 0.0f;
+                }
+            }
+            prev = buf.evalCount;
+        }
+        return std::tuple{initMask, initCand, scores, status, tBought, hBought};
+    };
+
+    const auto base = runSearch(nullptr);
+    const ShopOverrides defaults;
+    const auto withDefaults = runSearch(&defaults);
+    check(base == withDefaults, "DestSearch default ShopOverrides matches no overrides");
+
+    // buyingDisabled: zero purchases, all escape, no is_shop candidates anywhere in search.
+    {
+        ShopOverrides noBuy;
+        noBuy.buyingDisabled = true;
+        const auto res = runSearch(&noBuy);
+        const auto& status = std::get<3>(res);
+        const auto& tBought = std::get<4>(res);
+        const auto& hBought = std::get<5>(res);
+        for (int i = 0; i < n; ++i) {
+            check(status[static_cast<std::size_t>(i)] == static_cast<int>(Status::Escaped),
+                  "DestSearch buyingDisabled escaped");
+            check(tBought[static_cast<std::size_t>(i)] == 0,
+                  "DestSearch buyingDisabled time bought == 0");
+            check(hBought[static_cast<std::size_t>(i)] == 0,
+                  "DestSearch buyingDisabled health bought == 0");
+        }
+    }
+
+    // Setter throws in training mode, after reset, and on bad values.
+    {
+        DestSearchConfig tcfg;
+        tcfg.sims = 4;
+        DestSearch trainSearch(2, 1, tcfg, {0.0f, 1.0f});
+        bool threw = false;
+        try { trainSearch.setShopOverrides(ShopOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestSearch setShopOverrides throws in training mode");
+
+        DestSearch evalSearch(
+            1, 1, tcfg, std::vector<EvalEpisodeSpec>{{static_cast<int>(Stage::ShopSmall), 9}});
+        ShopOverrides bad;
+        bad.floorPerShop = 0;
+        threw = false;
+        try { evalSearch.setShopOverrides(bad); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestSearch setShopOverrides throws on bad floorPerShop");
+
+        evalSearch.reset();
+        threw = false;
+        try { evalSearch.setShopOverrides(ShopOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "DestSearch setShopOverrides throws after reset");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1153,6 +1268,7 @@ int main() {
     testDecGoldScaleAndVaryConditions();
     testShopSearchReplayAndShopFraction();
     testShopTinyOptimality();
+    testSearchShopOverrides();
 
     if (g_failures == 0) {
         std::cout << "ALL SEARCH TESTS PASSED\n";

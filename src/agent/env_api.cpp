@@ -454,6 +454,28 @@ DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary) 
     }
 }
 
+namespace {
+
+ShopOverrides convertShopOverrides(const DungeonShopOverrides* o) {
+    if (!o) {
+        throw std::invalid_argument("shop overrides pointer is null");
+    }
+    ShopOverrides out;
+    out.priceScale = o->price_scale;
+    out.timeRateScale = o->time_rate_scale;
+    out.healthRateScale = o->health_rate_scale;
+    out.timeAmountFraction = o->time_amount_fraction;
+    out.healthAmountFraction = o->health_amount_fraction;
+    out.timeStock = o->time_stock;
+    out.healthStock = o->health_stock;
+    out.floorPerShop = o->floor_per_shop;
+    out.priceGrowth = o->price_growth;
+    out.buyingDisabled = (o->buying_disabled != 0);
+    return out;
+}
+
+}  // namespace
+
 DUNGEON_API int dungeon_dest_set_shop_fraction(DungeonDestEnv* env, double fraction) {
     clearError();
     if (!env) {
@@ -462,6 +484,37 @@ DUNGEON_API int dungeon_dest_set_shop_fraction(DungeonDestEnv* env, double fract
     }
     try {
         env->impl.setShopFraction(fraction);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API void dungeon_default_shop_overrides(DungeonShopOverrides* out) {
+    if (!out) return;
+    const ShopOverrides d;
+    out->price_scale = d.priceScale;
+    out->time_rate_scale = d.timeRateScale;
+    out->health_rate_scale = d.healthRateScale;
+    out->time_amount_fraction = d.timeAmountFraction;
+    out->health_amount_fraction = d.healthAmountFraction;
+    out->time_stock = d.timeStock;
+    out->health_stock = d.healthStock;
+    out->floor_per_shop = d.floorPerShop;
+    out->price_growth = d.priceGrowth;
+    out->buying_disabled = d.buyingDisabled ? 1 : 0;
+}
+
+DUNGEON_API int dungeon_dest_set_shop_overrides(DungeonDestEnv* env,
+                                                const DungeonShopOverrides* overrides) {
+    clearError();
+    if (!env) {
+        setError("env is null");
+        return -1;
+    }
+    try {
+        env->impl.setShopOverrides(convertShopOverrides(overrides));
         return 0;
     } catch (const std::exception& e) {
         setError(e.what());
@@ -646,6 +699,22 @@ DUNGEON_API int dungeon_search_set_shop_fraction(DungeonDestSearch* search, doub
     }
     try {
         search->impl.setShopFraction(fraction);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_set_shop_overrides(DungeonDestSearch* search,
+                                                  const DungeonShopOverrides* overrides) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setShopOverrides(convertShopOverrides(overrides));
         return 0;
     } catch (const std::exception& e) {
         setError(e.what());

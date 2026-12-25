@@ -146,6 +146,7 @@ def evaluate_dest_stage(
     torch_generator: torch.Generator | None = None,
     policy: str = "net",
     per_level_out: list[dict[str, Any]] | None = None,
+    shop_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate ``model`` (or ``policy='greedy'``) on ``levels`` consecutive seeds of ``stage``."""
     if policy not in ("net", "greedy"):
@@ -188,6 +189,8 @@ def evaluate_dest_stage(
         b_seeds = seeds_all[offset:end]
 
         with dest_env.DestEnv.eval(b_stages, b_seeds, num_threads=num_threads) as env:
+            if shop_overrides:
+                env.set_shop_overrides(**shop_overrides)
             near, far, numbers, mask, cand, pair, cell = env.reset()
             ever_done = np.zeros(n, dtype=bool)
             for _ in range(max_decisions):
@@ -344,6 +347,7 @@ def evaluate_dest_stages(
     seed: int = 0,
     policy: str = "net",
     per_level_out: list[dict[str, Any]] | None = None,
+    shop_overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     gen = None
@@ -367,6 +371,7 @@ def evaluate_dest_stages(
                 torch_generator=gen,
                 policy=policy,
                 per_level_out=per_level_out,
+                shop_overrides=shop_overrides,
             )
         )
     return results
@@ -409,6 +414,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional per-level CSV output path (stage, seed, score, greedy, shop/survival stats)",
     )
+    p.add_argument(
+        "--shop-set",
+        nargs="+",
+        metavar="KEY=VALUE",
+        default=None,
+        help="Override shop settings (e.g. price_scale=1.5 time_stock=1)",
+    )
+    p.add_argument(
+        "--no-buying",
+        action="store_true",
+        help="Keep shops visible in observations/levels but disable buying candidates",
+    )
     return p.parse_args(argv)
 
 
@@ -440,6 +457,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(seeds=[{args.seed_start}, {args.seed_start + args.levels - 1}])"
         )
 
+    shop_overrides = dest_env.parse_shop_overrides(args.shop_set, no_buying=args.no_buying)
     per_level_rows: list[dict[str, Any]] | None = [] if args.per_level_csv else None
     results = evaluate_dest_stages(
         model=model,
@@ -455,6 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         policy=args.policy,
         per_level_out=per_level_rows,
+        shop_overrides=shop_overrides,
     )
     print_table(results)
     if args.csv:

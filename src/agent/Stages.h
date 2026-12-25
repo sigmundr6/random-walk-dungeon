@@ -195,6 +195,71 @@ inline LevelConfig trainingConfig(int stage, std::uint64_t levelSeed, bool vary,
     return config;
 }
 
+// Evaluation-only shop overrides for balance tuning without rebuilding.
+// Defaults are derived directly from a default ShopConfig.
+struct ShopOverrides {
+    double priceScale = ShopConfig{}.priceScale;
+    double timeRateScale = 1.0;
+    double healthRateScale = 1.0;
+    double timeAmountFraction = ShopConfig{}.timeAmountFraction;
+    double healthAmountFraction = ShopConfig{}.healthAmountFraction;
+    int timeStock = ShopConfig{}.timeStock;
+    int healthStock = ShopConfig{}.healthStock;
+    int floorPerShop = ShopConfig{}.floorPerShop;
+    double priceGrowth = ShopConfig{}.priceGrowth;
+    bool buyingDisabled = false;
+};
+
+inline void validateShopOverrides(const ShopOverrides& o) {
+    if (o.floorPerShop < 1) {
+        throw std::invalid_argument("shop overrides: floorPerShop must be at least 1");
+    }
+    if (!(std::isfinite(o.timeAmountFraction) && o.timeAmountFraction > 0.0)) {
+        throw std::invalid_argument(
+            "shop overrides: timeAmountFraction must be finite and positive");
+    }
+    if (!(std::isfinite(o.timeRateScale) && o.timeRateScale >= 0.0)) {
+        throw std::invalid_argument(
+            "shop overrides: timeRateScale must be finite and non-negative");
+    }
+    if (o.timeStock < 0 || o.timeStock > 8) {
+        throw std::invalid_argument("shop overrides: timeStock must be in [0, 8]");
+    }
+    if (!(std::isfinite(o.healthAmountFraction) && o.healthAmountFraction > 0.0)) {
+        throw std::invalid_argument(
+            "shop overrides: healthAmountFraction must be finite and positive");
+    }
+    if (!(std::isfinite(o.healthRateScale) && o.healthRateScale >= 0.0)) {
+        throw std::invalid_argument(
+            "shop overrides: healthRateScale must be finite and non-negative");
+    }
+    if (o.healthStock < 0 || o.healthStock > 8) {
+        throw std::invalid_argument("shop overrides: healthStock must be in [0, 8]");
+    }
+    if (!(std::isfinite(o.priceGrowth) && o.priceGrowth >= 0.0)) {
+        throw std::invalid_argument("shop overrides: priceGrowth must be finite and non-negative");
+    }
+    if (!(std::isfinite(o.priceScale) && o.priceScale > 0.0)) {
+        throw std::invalid_argument("shop overrides: priceScale must be finite and positive");
+    }
+}
+
+inline void applyShopOverrides(LevelConfig& config, const ShopOverrides& o) {
+    validateShopOverrides(o);
+    if (!config.shops.enabled) return;
+    config.shops.priceScale = o.priceScale;
+    config.shops.minTimeRate *= o.timeRateScale;
+    config.shops.maxTimeRate *= o.timeRateScale;
+    config.shops.minHealthRate *= o.healthRateScale;
+    config.shops.maxHealthRate *= o.healthRateScale;
+    config.shops.timeAmountFraction = o.timeAmountFraction;
+    config.shops.healthAmountFraction = o.healthAmountFraction;
+    config.shops.timeStock = o.timeStock;
+    config.shops.healthStock = o.healthStock;
+    config.shops.floorPerShop = o.floorPerShop;
+    config.shops.priceGrowth = o.priceGrowth;
+}
+
 inline int findStageIndex(std::string_view name) {
     const auto& stages = allStages();
     for (std::size_t i = 0; i < stages.size(); ++i) {

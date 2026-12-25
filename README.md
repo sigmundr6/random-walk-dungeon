@@ -357,6 +357,11 @@ Nine shop stages mirror the plain stages in the same order with shops enabled (`
   log-uniformly in `[0.4, 2.0]` and the amounts, stock and number of shops vary too, so the shop
   settings can be tuned without training again). `--eval-stages` accepts shop stages; quick eval prints mean
   purchases per game (`buy=`) on shop stages.
+- **Shop balance overrides (eval only)**: `learn/evaluate_dest.py` and `learn/evaluate_search.py`
+  accept `--shop-set KEY=VALUE [KEY=VALUE ...]` (fields of `ShopOverrides`, e.g. `price_scale`,
+  `time_rate_scale`, `health_rate_scale`, `time_amount_fraction`, `health_amount_fraction`,
+  `time_stock`, `health_stock`, `floor_per_shop`, `price_growth`, `buying_disabled`) and
+  `--no-buying` (keeps shops visible while disabling purchase candidates).
 - **Per-level CSV**: `learn/evaluate_dest.py` and `learn/evaluate_search.py` accept
   `--per-level-csv <file>` to write per-level `stage, seed, score, greedy, time_units,
   health_units, gold_spent, damage_taken, final_health, guarded_gold` for paired comparisons (e.g.

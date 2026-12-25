@@ -192,6 +192,17 @@ void DestEnv::setShopFraction(double fraction) {
     shopFraction_ = fraction;
 }
 
+void DestEnv::setShopOverrides(const ShopOverrides& overrides) {
+    if (!evalMode_) {
+        throw std::invalid_argument("Cannot set shop overrides outside evaluation mode");
+    }
+    if (hasReset_) {
+        throw std::invalid_argument("Cannot set shop overrides after reset");
+    }
+    validateShopOverrides(overrides);
+    shopOverrides_ = overrides;
+}
+
 std::uint64_t DestEnv::nextSeed(EnvSlot& slot) {
     constexpr std::uint64_t kSpan =
         std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
@@ -211,7 +222,8 @@ void DestEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t leve
     slot.levelSeed = levelSeed;
     const bool vary = !evalMode_ && varyConditions_;
     const double shopFrac = evalMode_ ? 0.0 : shopFraction_;
-    slot.state = slot.core.loadLevel(stage, levelSeed, vary, shopFrac);
+    const ShopOverrides* overrides = evalMode_ ? &shopOverrides_ : nullptr;
+    slot.state = slot.core.loadLevel(stage, levelSeed, vary, shopFrac, overrides);
     slot.moves = 0;
     slot.decisions = 0;
     slot.damageTaken = 0;
@@ -219,8 +231,15 @@ void DestEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t leve
 }
 
 State DestSlot::loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions,
-                          double shopFraction) {
-    level = generateLevel(levelSeed, trainingConfig(stage, levelSeed, varyConditions, shopFraction));
+                          double shopFraction, const ShopOverrides* shopOverrides) {
+    LevelConfig cfg = trainingConfig(stage, levelSeed, varyConditions, shopFraction);
+    if (shopOverrides) {
+        applyShopOverrides(cfg, *shopOverrides);
+        buyingDisabled = shopOverrides->buyingDisabled;
+    } else {
+        buyingDisabled = false;
+    }
+    level = generateLevel(levelSeed, cfg);
     State initial = level.initialState();
     cache.build(level);
     safeCache.resetEpisode();
@@ -915,7 +934,7 @@ void DestSlot::buildCandidates(const State& state, std::uint8_t* maskOut, float*
 
     // Shop candidates: fill from slot 32 downward (at most kDestMaxShops, never slot 0 or 1).
     int shopFloor = kDestSlots;
-    if (!lc.shops.empty()) {
+    if (!buyingDisabled && !lc.shops.empty()) {
         shopCands.clear();
         const std::int32_t playerTile = static_cast<std::int32_t>(py * w + px);
         for (std::size_t si = 0; si < lc.shops.size(); ++si) {

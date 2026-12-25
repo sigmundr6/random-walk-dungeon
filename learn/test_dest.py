@@ -443,6 +443,51 @@ def test_shop_stages_and_per_level_csv() -> None:
     print("  [ok] shop stages, set_shop_fraction, and --per-level-csv")
 
 
+def test_shop_overrides() -> None:
+    is_shop_idx = dest_env.DEST_FEATURE_NAMES.index("is_shop")
+
+    with dest_env.DestEnv.eval(["shop_small", "shop_medium"], [5, 6], num_threads=2) as env:
+        env.set_shop_overrides(price_scale=1.5, time_stock=3, buying_disabled=True)
+        _, _, _, mask, cand, _, _ = env.reset()
+        assert np.all(cand[:, :, is_shop_idx][mask == 1] == 0.0)
+
+        try:
+            env.set_shop_overrides(no_such_key=1.0)
+            raise AssertionError("Expected ValueError on unknown shop override key")
+        except ValueError:
+            pass
+
+    with dest_env.DestEnv.train(2, num_threads=1, seed=3) as env:
+        try:
+            env.set_shop_overrides(buying_disabled=True)
+            raise AssertionError("Expected RuntimeError in training mode")
+        except RuntimeError:
+            pass
+
+    parsed = dest_env.parse_shop_overrides(["price_scale=2.0", "time_stock=1"], no_buying=True)
+    assert parsed == {"price_scale": 2.0, "time_stock": 1, "buying_disabled": True}
+
+    eval_script = Path(__file__).resolve().parent / "evaluate_dest.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(eval_script),
+            "--policy",
+            "greedy",
+            "--stages",
+            "shop_tiny",
+            "--levels",
+            "6",
+            "--no-buying",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "1.000" in proc.stdout
+    print("  [ok] DestEnv.set_shop_overrides, unknown key, and --no-buying")
+
+
 def main() -> int:
     print("Running test_dest.py...")
     test_shapes_and_names()
@@ -453,6 +498,7 @@ def main() -> int:
     test_evaluate_greedy_matches_batch()
     test_dest_grow_from()
     test_shop_stages_and_per_level_csv()
+    test_shop_overrides()
     print("All test_dest.py tests passed.")
     return 0
 

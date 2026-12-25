@@ -273,6 +273,62 @@ def test_shop_search_and_info() -> None:
     print("  [ok] shop search and done_* info fields")
 
 
+def test_shop_overrides_search() -> None:
+    cfg = SearchConfig(sims=4, top_m=4, leaf="playout", backup="max", gumbel_scale=0.0, seed=13)
+    with DestSearch.eval(["shop_small", "shop_medium"], [5, 6], config=cfg, num_threads=2) as s:
+        s.set_shop_overrides(price_scale=1.2, buying_disabled=True)
+        try:
+            s.set_shop_overrides(bogus_key=2)
+            raise AssertionError("Expected ValueError on unknown shop override key")
+        except ValueError:
+            pass
+        s.reset()
+        done_seen = 0
+        prev_c = 0
+        prev_l = None
+        prev_v = None
+        for _ in range(500):
+            eval_c, done_c, _ = s.advance(prev_c, prev_l, prev_v)
+            if done_c > 0:
+                for r in range(done_c):
+                    assert int(s.done_status[r]) == 1
+                    assert int(s.done_time_units_bought[r]) == 0
+                    assert int(s.done_health_units_bought[r]) == 0
+                    assert int(s.done_gold_spent[r]) == 0
+                    done_seen += 1
+            if eval_c > 0:
+                cand = s.eval_cand[:eval_c]
+                mask = s.eval_mask[:eval_c]
+                assert np.all(cand[:, :, 18][mask == 1] == 0.0)
+                prev_l = (cand[:, :, 2] * 2.0).astype(np.float32)
+                prev_v = np.zeros((eval_c,), dtype=np.float32)
+                prev_c = eval_c
+            else:
+                prev_c = 0
+                prev_l = None
+                prev_v = None
+            if done_seen == 2:
+                break
+        assert done_seen == 2
+
+    with DestSearch.train(2, config=cfg, num_threads=1) as s:
+        try:
+            s.set_shop_overrides(buying_disabled=True)
+            raise AssertionError("Expected RuntimeError in training mode")
+        except RuntimeError:
+            pass
+
+    import evaluate_search
+    ns = evaluate_search.parse_args(["dummy.pt", "--no-buying", "--shop-set", "price_scale=1.5"])
+    assert ns.no_buying is True
+    assert ns.shop_set == ["price_scale=1.5"]
+    assert dest_env.parse_shop_overrides(ns.shop_set, no_buying=ns.no_buying) == {
+        "price_scale": 1.5,
+        "buying_disabled": True,
+    }
+    print("  [ok] DestSearch.set_shop_overrides, unknown key, and --no-buying")
+
+
 def main() -> int:
     print("Running test_search.py...")
     test_shapes_and_dtypes()
@@ -280,6 +336,7 @@ def main() -> int:
     test_sims0_matches_evaluate_dest()
     test_playout_guarantee_real_checkpoint()
     test_shop_search_and_info()
+    test_shop_overrides_search()
     print("ALL PYTHON SEARCH TESTS PASSED")
     return 0
 

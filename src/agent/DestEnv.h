@@ -112,6 +112,7 @@ struct DestSlot {
     LevelCache cache;
     SafeMoveCache safeCache;
     ObservationBuilder obsBuilder;
+    bool buyingDisabled = false;
 
     // Candidate routes and validity populated by the most recent buildCandidates() call.
     std::array<std::uint8_t, kDestSlots> validMask{};
@@ -187,7 +188,7 @@ struct DestSlot {
 
     // Generates and caches a level (returns initial state).
     State loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions,
-                    double shopFraction = 0.0);
+                    double shopFraction = 0.0, const ShopOverrides* shopOverrides = nullptr);
 
     // Writes near/far/numbers observations for any state of the currently loaded level.
     void writeObservation(const State& state, float* nearOut, float* farOut, float* numbersOut);
@@ -242,6 +243,7 @@ public:
     void setStageWeights(const float* weights, int count);
     void setVaryConditions(bool vary);
     void setShopFraction(double fraction);
+    void setShopOverrides(const ShopOverrides& overrides);
 
     void reset(float* nearOut, float* farOut, float* numbersOut, std::uint8_t* maskOut,
                float* candOut, float* pairOut, std::int32_t* cellOut);
@@ -309,6 +311,7 @@ private:
     bool hasReset_ = false;
     bool varyConditions_ = false;
     double shopFraction_ = 0.0;
+    ShopOverrides shopOverrides_{};
 
     std::vector<double> stageCdf_;
     std::vector<EvalEpisodeSpec> evalSpecs_;

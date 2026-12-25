@@ -19,8 +19,10 @@ from dest_env import (
     NEAR_SIZE,
     NUM_FEATURES,
     _LIB,
+    _CShopOverrides,
     _last_error,
     _resolve_stage,
+    build_shop_overrides,
 )
 
 
@@ -73,6 +75,12 @@ def _bind_search_api(lib: ctypes.CDLL) -> None:
 
     lib.dungeon_search_set_shop_fraction.argtypes = [ctypes.c_void_p, ctypes.c_double]
     lib.dungeon_search_set_shop_fraction.restype = ctypes.c_int
+
+    lib.dungeon_search_set_shop_overrides.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_CShopOverrides),
+    ]
+    lib.dungeon_search_set_shop_overrides.restype = ctypes.c_int
 
     lib.dungeon_search_reset.argtypes = [ctypes.c_void_p]
     lib.dungeon_search_reset.restype = ctypes.c_int
@@ -304,6 +312,12 @@ class DestSearch:
         if _LIB.dungeon_search_set_shop_fraction(self._handle, float(fraction)) != 0:
             raise RuntimeError(_last_error())
 
+    def set_shop_overrides(self, **kwargs: object) -> None:
+        """Override shop settings for evaluation episodes (must be called before reset)."""
+        opts = build_shop_overrides(**kwargs)
+        if _LIB.dungeon_search_set_shop_overrides(self._handle, ctypes.byref(opts)) != 0:
+            raise RuntimeError(_last_error())
+
     def reset(self) -> None:
         if _LIB.dungeon_search_reset(self._handle) != 0:
             raise RuntimeError(_last_error())
@@ -440,6 +454,7 @@ def run_search_eval(
     device: torch.device | str = "cuda",
     use_bf16: bool = True,
     channels_last: bool = False,
+    shop_overrides: dict[str, object] | None = None,
 ) -> dict[str, np.ndarray | int | float]:
     """Run ``DestSearch`` in evaluation mode across ``stages``/``seeds`` using ``model``."""
     dev = torch.device(device)
@@ -473,6 +488,8 @@ def run_search_eval(
         b_seeds = seeds[offset:end]
 
         with DestSearch.eval(b_stages, b_seeds, config=config, num_threads=num_threads) as search:
+            if shop_overrides:
+                search.set_shop_overrides(**shop_overrides)
             search.reset()
             done_seen = 0
             prev_count = 0

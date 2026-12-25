@@ -33,6 +33,19 @@ typedef struct DungeonSearchOptions {
     int32_t vary_conditions;
 } DungeonSearchOptions;
 
+typedef struct DungeonShopOverrides {
+    double price_scale;
+    double time_rate_scale;
+    double health_rate_scale;
+    double time_amount_fraction;
+    double health_amount_fraction;
+    int32_t time_stock;
+    int32_t health_stock;
+    int32_t floor_per_shop;
+    double price_growth;
+    int32_t buying_disabled;
+} DungeonShopOverrides;
+
 DUNGEON_API int dungeon_near_size(void);
 DUNGEON_API int dungeon_near_channels(void);
 DUNGEON_API int dungeon_far_size(void);
@@ -97,6 +110,9 @@ DUNGEON_API int dungeon_dest_set_stage_weights(DungeonDestEnv* env, const float*
                                                int count);
 DUNGEON_API int dungeon_dest_set_vary_conditions(DungeonDestEnv* env, int vary);
 DUNGEON_API int dungeon_dest_set_shop_fraction(DungeonDestEnv* env, double fraction);
+DUNGEON_API void dungeon_default_shop_overrides(DungeonShopOverrides* out);
+DUNGEON_API int dungeon_dest_set_shop_overrides(DungeonDestEnv* env,
+                                                const DungeonShopOverrides* overrides);
 
 DUNGEON_API int dungeon_dest_reset(DungeonDestEnv* env, float* near_out, float* far_out,
                                    float* numbers_out, uint8_t* mask_out, float* cand_out,
@@ -125,6 +141,8 @@ DUNGEON_API int dungeon_search_set_stage_weights(DungeonDestSearch* search,
                                                  const float* weights, int count);
 DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, int vary);
 DUNGEON_API int dungeon_search_set_shop_fraction(DungeonDestSearch* search, double fraction);
+DUNGEON_API int dungeon_search_set_shop_overrides(DungeonDestSearch* search,
+                                                  const DungeonShopOverrides* overrides);
 DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search);
 
 DUNGEON_API int dungeon_search_advance(

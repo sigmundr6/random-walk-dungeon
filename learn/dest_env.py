@@ -27,6 +27,87 @@ from dungeon_env import (
 )
 
 
+class _CShopOverrides(ctypes.Structure):
+    _fields_ = [
+        ("price_scale", ctypes.c_double),
+        ("time_rate_scale", ctypes.c_double),
+        ("health_rate_scale", ctypes.c_double),
+        ("time_amount_fraction", ctypes.c_double),
+        ("health_amount_fraction", ctypes.c_double),
+        ("time_stock", ctypes.c_int32),
+        ("health_stock", ctypes.c_int32),
+        ("floor_per_shop", ctypes.c_int32),
+        ("price_growth", ctypes.c_double),
+        ("buying_disabled", ctypes.c_int32),
+    ]
+
+
+_SHOP_OVERRIDE_TYPES: dict[str, type] = {
+    "price_scale": float,
+    "time_rate_scale": float,
+    "health_rate_scale": float,
+    "time_amount_fraction": float,
+    "health_amount_fraction": float,
+    "time_stock": int,
+    "health_stock": int,
+    "floor_per_shop": int,
+    "price_growth": float,
+    "buying_disabled": bool,
+}
+
+
+def build_shop_overrides(**kwargs: object) -> _CShopOverrides:
+    """Build a ``_CShopOverrides`` struct seeded with C++ defaults, validating keys."""
+    unknown = sorted(set(kwargs) - set(_SHOP_OVERRIDE_TYPES))
+    if unknown:
+        raise ValueError(f"Unknown shop override key(s): {', '.join(unknown)}")
+    opts = _CShopOverrides()
+    _LIB.dungeon_default_shop_overrides(ctypes.byref(opts))
+    for key, val in kwargs.items():
+        typ = _SHOP_OVERRIDE_TYPES[key]
+        if typ is bool:
+            setattr(opts, key, int(bool(val)))
+        elif typ is int:
+            setattr(opts, key, int(val))
+        else:
+            setattr(opts, key, float(val))
+    return opts
+
+
+def parse_shop_overrides(
+    shop_set: Sequence[str] | None,
+    no_buying: bool = False,
+) -> dict[str, object] | None:
+    """Parse ``--shop-set KEY=VALUE ...`` and ``--no-buying`` into an overrides dict."""
+    if not shop_set and not no_buying:
+        return None
+    overrides: dict[str, object] = {}
+    for item in shop_set or ():
+        if "=" not in item:
+            raise ValueError(f"Expected KEY=VALUE for --shop-set, got {item!r}")
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        raw = raw.strip()
+        if key not in _SHOP_OVERRIDE_TYPES:
+            raise ValueError(f"Unknown shop override key: {key!r}")
+        typ = _SHOP_OVERRIDE_TYPES[key]
+        if typ is bool:
+            low = raw.lower()
+            if low in ("1", "true", "yes", "on"):
+                overrides[key] = True
+            elif low in ("0", "false", "no", "off"):
+                overrides[key] = False
+            else:
+                raise ValueError(f"Invalid boolean value for {key}: {raw!r}")
+        elif typ is int:
+            overrides[key] = int(raw)
+        else:
+            overrides[key] = float(raw)
+    if no_buying:
+        overrides["buying_disabled"] = True
+    return overrides
+
+
 def _bind_dest_api(lib: ctypes.CDLL) -> None:
     lib.dungeon_dest_slots.argtypes = []
     lib.dungeon_dest_slots.restype = ctypes.c_int
@@ -69,6 +150,15 @@ def _bind_dest_api(lib: ctypes.CDLL) -> None:
 
     lib.dungeon_dest_set_shop_fraction.argtypes = [ctypes.c_void_p, ctypes.c_double]
     lib.dungeon_dest_set_shop_fraction.restype = ctypes.c_int
+
+    lib.dungeon_default_shop_overrides.argtypes = [ctypes.POINTER(_CShopOverrides)]
+    lib.dungeon_default_shop_overrides.restype = None
+
+    lib.dungeon_dest_set_shop_overrides.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_CShopOverrides),
+    ]
+    lib.dungeon_dest_set_shop_overrides.restype = ctypes.c_int
 
     lib.dungeon_dest_reset.argtypes = [
         ctypes.c_void_p,
@@ -220,6 +310,12 @@ class DestEnv:
         if _LIB.dungeon_dest_set_shop_fraction(self._handle, float(fraction)) != 0:
             raise RuntimeError(_last_error())
 
+    def set_shop_overrides(self, **kwargs: object) -> None:
+        """Override shop settings for evaluation episodes (must be called before reset)."""
+        opts = build_shop_overrides(**kwargs)
+        if _LIB.dungeon_dest_set_shop_overrides(self._handle, ctypes.byref(opts)) != 0:
+            raise RuntimeError(_last_error())
+
     def reset(
         self,
     ) -> tuple[
@@ -322,5 +418,8 @@ __all__ = [
     "STAGE_INDEX",
     "STAGE_NAMES",
     "DestEnv",
+    "_CShopOverrides",
+    "build_shop_overrides",
     "dungeon_env",
+    "parse_shop_overrides",
 ]
