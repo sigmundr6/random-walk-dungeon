@@ -8,11 +8,11 @@
 struct ShopConfig {
     bool enabled = false;
     int floorPerShop = 500;            // shops = clamp(round(floor / floorPerShop), 1, kMaxShops)
-    double timeAmountFraction = 0.25;  // amount = max(1, round(fraction * fastest safe time to the exit)), so slack does not change it
-    double minTimeRate = 0.4, maxTimeRate = 0.9;     // gold per unit of time, first unit, uniform per shop
+    double timeAmountFraction = 0.4;   // amount = max(1, round(fraction * fastest safe time to the exit)), so slack does not change it
+    double minTimeRate = 0.2, maxTimeRate = 0.8;     // gold per unit of time, first unit, uniform per shop
     int timeStock = 2;
     double healthAmountFraction = 0.4; // of maxHealth, at least 1
-    double minHealthRate = 0.5, maxHealthRate = 1.5; // gold per HP, uniform per shop
+    double minHealthRate = 0.125, maxHealthRate = 0.375; // gold per HP, uniform per shop
     int healthStock = 2;
     double priceGrowth = 0.25;         // priceStep = max(1, round(price * priceGrowth)); 0 growth -> step 0
     double priceScale = 1.0;           // multiplies both rates

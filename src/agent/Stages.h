@@ -184,7 +184,7 @@ inline LevelConfig trainingConfig(int stage, std::uint64_t levelSeed, bool vary,
                     return low + (high - low) *
                                      static_cast<double>(shopRandom.below(1'000'001)) / 1e6;
                 };
-                config.shops.timeAmountFraction = uniform(0.12, 0.40);
+                config.shops.timeAmountFraction = uniform(0.2, 0.6);
                 config.shops.healthAmountFraction = uniform(0.20, 0.70);
                 config.shops.timeStock = 1 + static_cast<int>(shopRandom.below(3));
                 config.shops.healthStock = 1 + static_cast<int>(shopRandom.below(3));

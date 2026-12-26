@@ -380,6 +380,44 @@ DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python
 DUNGEON_ENV_LIB=$PWD/build/dungeon_env.dll C:/Users/Hector/ml-env/Scripts/python.exe learn/train_search.py --name shop_run --init runs/search_train/step3_dest.pt --vary-conditions --shop-fraction 0.7 --eval-stages full shop_full
 ```
 
+##### Shop balance
+
+The default shop settings were chosen so that a strong player buys in most full-size dungeons but
+not all, and ends with about 5% more gold on average. Each shop sells up to 2 time packs of 40% of
+the fastest safe time to the exit, for 0.2 to 0.8 gold per unit of time, and up to 2 health packs of
+40% of `maxHealth`, for 0.125 to 0.375 gold per point. Each price rises by a quarter per pack
+bought. Time prices differ widely between shops on purpose, so some shops are bargains and some
+are best skipped.
+
+The agent was trained for 10 hours (5.0 million choices) from the network below, with shops in 70%
+of dungeons and widely varied prices. Prices were picked on practice levels (seeds from 10,000).
+The table uses levels kept out of that choice (seeds from 0): the same dungeons with and without
+shops, "+-" is one standard error.
+
+| Stage | Alone: gain | Alone: buys in | Levels | With search: gain | With search: buys in | Levels |
+|---|---|---|---|---|---|---|
+| small | +0.3% +- 0.1 | 2% | 1,000 | | | |
+| medium | +0.1% +- 0.2 | 4% | 1,000 | +0.1% +- 0.1 | 4% | 300 |
+| large | +0.5% +- 0.2 | 34% | 1,000 | +0.9% +- 0.2 | 35% | 300 |
+| full | +2.5% +- 0.2 | 78% | 1,000 | +4.7% +- 0.4 | 81% | 200 |
+| tight | +9.0% +- 0.4 | 72% | 1,000 | +14.7% +- 0.7 | 88% | 300 |
+| deadly | +2.0% +- 0.3 | 68% | 1,000 | +4.0% +- 0.5 | 73% | 100 |
+| loose | +0.6% +- 0.2 | 83% | 1,000 | | | |
+| huge | +8.3% +- 0.7 | 93% | 200 | | | |
+
+- Shops that are visible but closed (`--no-buying`) changed the average score by at most 0.3%, so the
+  gains come from buying.
+- Shops matter most when time is short and hardly at all on small maps, where the time limit
+  already allows nearly all the gold to be collected.
+- Health is a side purchase: 22% of full-size dungeons with search. Its price is not the reason.
+  On 300 full-size practice dungeons, starting with 8 extra health for free raised the
+  score by less than 1% (without search).
+- On full-size dungeons with search, shops raised damage taken from 101 to 119 and gold collected
+  from monster tiles or damaging tiles from 102 to 117, while health left at the exit stayed at 9.
+  So the extra resources are spent on guarded gold.
+- On dungeons without shops the new network scores as well as or better than the old one on every
+  stage above (full: 702.8 against 693.2, 1,000 levels, no search).
+
 ##### Results of look-ahead search and of training on it
 
 The network was trained for 10 hours (5.7 million destination choices) on what the search found,
@@ -405,7 +443,8 @@ levels (seeds from 0). Search uses 4 look-aheads per choice (`--sims 4 --top 4 -
 - On small levels, training made no difference once search was used (50.78 before, 50.74 after).
 - Playing alone, the new network was slightly worse than the old one on tiny levels (99.1% of the
   best possible score, down from 99.8%).
-- Thinking time per choice, one game at a time on an RTX 5080, measured with the old network:
+- Thinking time per choice, one game at a time on an RTX 5080, measured with the old network
+  (the network trained with shops takes the same time, but 1.7 s on full with shops):
   about 0.01 s without search; with search 0.02 s on tiny, 0.07 s on small, 0.14 s on medium,
   0.42 s on large and tight, and 0.9 s on full and deadly. Loose and huge were not timed.
 
