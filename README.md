@@ -402,7 +402,7 @@ shops, "+-" is one standard error.
 | full | +2.5% +- 0.2 | 78% | 1,000 | +4.7% +- 0.4 | 81% | 200 |
 | tight | +9.0% +- 0.4 | 72% | 1,000 | +14.7% +- 0.7 | 88% | 300 |
 | deadly | +2.0% +- 0.3 | 68% | 1,000 | +4.0% +- 0.5 | 73% | 100 |
-| loose | +0.6% +- 0.2 | 83% | 1,000 | | | |
+| loose | +0.6% +- 0.2 | 83% | 1,000 | +2.0% +- 0.3 | 80% | 100 |
 | huge | +8.3% +- 0.7 | 93% | 200 | | | |
 
 - Shops that are visible but closed (`--no-buying`) changed the average score by at most 0.3%, so the
