@@ -46,6 +46,12 @@ typedef struct DungeonShopOverrides {
     int32_t buying_disabled;
 } DungeonShopOverrides;
 
+typedef struct DungeonConditions {
+    double time_slack;
+    double monster_chance;
+    double hazard_chance;
+} DungeonConditions; /* NULL = defaults; negative field = keep stage default */
+
 DUNGEON_API int dungeon_near_size(void);
 DUNGEON_API int dungeon_near_channels(void);
 DUNGEON_API int dungeon_far_size(void);
@@ -143,6 +149,20 @@ DUNGEON_API int dungeon_search_set_vary_conditions(DungeonDestSearch* search, in
 DUNGEON_API int dungeon_search_set_shop_fraction(DungeonDestSearch* search, double fraction);
 DUNGEON_API int dungeon_search_set_shop_overrides(DungeonDestSearch* search,
                                                   const DungeonShopOverrides* overrides);
+DUNGEON_API int dungeon_search_set_conditions(DungeonDestSearch* search,
+                                              const DungeonConditions* conditions);
+DUNGEON_API int dungeon_search_set_record_actions(DungeonDestSearch* search, int enabled);
+DUNGEON_API int dungeon_search_actions(DungeonDestSearch* search, int game, int32_t* out,
+                                       int capacity);
+DUNGEON_API int dungeon_search_decision_ends(DungeonDestSearch* search, int game, int32_t* out,
+                                             int capacity);
+DUNGEON_API const char* dungeon_level_json(int stage, uint64_t seed,
+                                           const DungeonConditions* conditions);
+DUNGEON_API int dungeon_greedy_actions(int stage, uint64_t seed,
+                                       const DungeonConditions* conditions, int32_t* out,
+                                       int capacity);
+DUNGEON_API int dungeon_replay(int stage, uint64_t seed, const DungeonConditions* conditions,
+                               const int32_t* actions, int count, int32_t* trace_out);
 DUNGEON_API int dungeon_search_reset(DungeonDestSearch* search);
 
 DUNGEON_API int dungeon_search_advance(

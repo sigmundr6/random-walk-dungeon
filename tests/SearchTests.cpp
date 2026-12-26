@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -1256,6 +1258,210 @@ void testSearchShopOverrides() {
     }
 }
 
+void testSearchRecordingAndConditions() {
+    const std::vector<EvalEpisodeSpec> specs = {
+        {static_cast<int>(Stage::Small), 11},
+        {static_cast<int>(Stage::Small), 23},
+        {static_cast<int>(Stage::ShopMedium), 5},
+        {static_cast<int>(Stage::ShopMedium), 17},
+        {static_cast<int>(Stage::ShopLarge), 3},
+        {static_cast<int>(Stage::ShopLarge), 19},
+    };
+    const int n = static_cast<int>(specs.size());
+
+    auto runCase = [&](int sims, bool record, const ConditionOverrides* cond) {
+        DestSearchConfig cfg;
+        cfg.sims = sims;
+        cfg.topM = 4;
+        cfg.leafMode = DestLeafMode::Playout;
+        cfg.backupMode = DestBackupMode::Max;
+        cfg.gumbelScale = 0.0f;
+        DestSearch search(n, 2, cfg, specs);
+        if (cond) search.setConditionOverrides(*cond);
+        if (record) search.setRecordActions(true);
+        search.reset();
+
+        SearchBuffersStorage buf(n);
+        int done = 0;
+        int prev = 0;
+        std::vector<int> scores(n, -1);
+        std::vector<int> moves(n, -1);
+        std::vector<int> status(n, -1);
+        std::vector<int> tBought(n, 0);
+        std::vector<int> hBought(n, 0);
+        std::vector<std::vector<std::int32_t>> actions(n);
+        std::vector<std::vector<std::int32_t>> decEnds(n);
+
+        while (done < n) {
+            search.advance(prev, prev ? buf.logits.data() : nullptr,
+                           prev ? buf.values.data() : nullptr, buf.view());
+            for (int r = 0; r < buf.doneCount; ++r) {
+                const int gid = buf.doneGameIds[static_cast<std::size_t>(r)];
+                scores[static_cast<std::size_t>(gid)] = buf.doneScore[static_cast<std::size_t>(r)];
+                moves[static_cast<std::size_t>(gid)] = buf.doneMoves[static_cast<std::size_t>(r)];
+                status[static_cast<std::size_t>(gid)] = buf.doneStatus[static_cast<std::size_t>(r)];
+                tBought[static_cast<std::size_t>(gid)] =
+                    buf.doneTimeUnitsBought[static_cast<std::size_t>(r)];
+                hBought[static_cast<std::size_t>(gid)] =
+                    buf.doneHealthUnitsBought[static_cast<std::size_t>(r)];
+                ++done;
+            }
+            if (buf.evalCount > 0) {
+                for (int r = 0; r < buf.evalCount; ++r) {
+                    const float* cRow =
+                        buf.evalCand.data() + static_cast<std::size_t>(r) * kDestCandElements;
+                    const std::uint8_t* mRow =
+                        buf.evalMask.data() + static_cast<std::size_t>(r) * kDestSlots;
+                    float* lRow = buf.logits.data() + static_cast<std::size_t>(r) * kDestSlots;
+                    std::fill_n(lRow, kDestSlots, 0.0f);
+                    for (int s = 0; s < kDestSlots; ++s) {
+                        if (!mRow[s]) continue;
+                        const float* f = cRow + static_cast<std::size_t>(s) * kDestFeatures;
+                        if (f[18] > 0.5f) {
+                            lRow[s] = 6.0f;  // strongly favor shop purchases
+                        } else if (f[3] > 0.0f) {
+                            lRow[s] = 2.0f + f[3];
+                        } else {
+                            lRow[s] = 0.1f * static_cast<float>(kDestSlots - s);
+                        }
+                    }
+                    buf.values[static_cast<std::size_t>(r)] = 0.0f;
+                }
+            }
+            prev = buf.evalCount;
+        }
+
+        if (record) {
+            for (int i = 0; i < n; ++i) {
+                actions[static_cast<std::size_t>(i)] = search.gameActions(i);
+                decEnds[static_cast<std::size_t>(i)] = search.gameDecisionEnds(i);
+            }
+        }
+        return std::tuple{scores, moves, status, tBought, hBought, actions, decEnds};
+    };
+
+    bool sawAnyPurchase = false;
+    for (int sims : {0, 4}) {
+        const auto offRes = runCase(sims, false, nullptr);
+        const auto onRes = runCase(sims, true, nullptr);
+
+        const auto& offScores = std::get<0>(offRes);
+        const auto& onScores = std::get<0>(onRes);
+        const auto& onMoves = std::get<1>(onRes);
+        const auto& onStatus = std::get<2>(onRes);
+        const auto& onT = std::get<3>(onRes);
+        const auto& onH = std::get<4>(onRes);
+        const auto& onActions = std::get<5>(onRes);
+        const auto& onDecEnds = std::get<6>(onRes);
+
+        check(offScores == onScores,
+              "recordActions on/off gives identical scores (sims=" + std::to_string(sims) + ")");
+
+        for (int i = 0; i < n; ++i) {
+            const auto& log = onActions[static_cast<std::size_t>(i)];
+            const auto& ends = onDecEnds[static_cast<std::size_t>(i)];
+            check(!ends.empty(), "decisionEnds non-empty");
+            for (std::size_t k = 0; k < ends.size(); ++k) {
+                check(ends[k] >= 0 && ends[k] <= static_cast<std::int32_t>(log.size()),
+                      "decisionEnds within log bounds");
+                if (k > 0) {
+                    check(ends[k] >= ends[k - 1], "decisionEnds non-decreasing");
+                }
+            }
+            check(ends.back() == static_cast<std::int32_t>(log.size()),
+                  "decisionEnds ends at log length");
+
+            const Level level = generateLevel(specs[static_cast<std::size_t>(i)].seed,
+                                              stageConfig(specs[static_cast<std::size_t>(i)].stage));
+            State st = level.initialState();
+            int replayMoves = 0;
+            int replayBuys = 0;
+            for (const std::int32_t a : log) {
+                bool ok = false;
+                if (a >= 0 && a <= 3) {
+                    ok = level.step(st, static_cast<Direction>(a));
+                    if (ok) ++replayMoves;
+                } else if (a == 4) {
+                    ok = level.buy(st, ShopItem::Time);
+                    if (ok) ++replayBuys;
+                } else if (a == 5) {
+                    ok = level.buy(st, ShopItem::Health);
+                    if (ok) ++replayBuys;
+                }
+                check(ok, "recorded action replay succeeds (sims=" + std::to_string(sims) +
+                              ", game=" + std::to_string(i) + ", action=" + std::to_string(a) +
+                              ")");
+            }
+            if (replayBuys > 0) sawAnyPurchase = true;
+            check(replayMoves == onMoves[static_cast<std::size_t>(i)],
+                  "replayed moves match reported moves");
+            check(score(st) == onScores[static_cast<std::size_t>(i)],
+                  "replayed score matches reported score");
+            check(static_cast<int>(st.status) == onStatus[static_cast<std::size_t>(i)],
+                  "replayed status matches reported status");
+            check(replayBuys == onT[static_cast<std::size_t>(i)] + onH[static_cast<std::size_t>(i)],
+                  "replayed purchases match reported units bought");
+        }
+
+        // Default ConditionOverrides matches nullptr.
+        const ConditionOverrides defaults;
+        const auto defRes = runCase(sims, true, &defaults);
+        check(std::get<0>(defRes) == onScores, "default ConditionOverrides matches none");
+        check(std::get<5>(defRes) == onActions,
+              "default ConditionOverrides actions match none");
+    }
+    check(sawAnyPurchase, "recording test included at least one game that buys");
+
+    // Changed conditions actually change the level.
+    {
+        const Level base = generateLevel(123, stageConfig(static_cast<int>(Stage::Medium)));
+        LevelConfig cfg = stageConfig(static_cast<int>(Stage::Medium));
+        ConditionOverrides tight;
+        tight.timeSlack = 2.5;
+        tight.monsterChance = 0.12;
+        tight.hazardChance = 0.15;
+        applyConditionOverrides(cfg, tight);
+        const Level changed = generateLevel(123, cfg);
+        check(changed.timeLimit() < base.timeLimit(),
+              "changed timeSlack changes level timeLimit");
+    }
+
+    // Setters throw in training mode, after reset, and on bad values.
+    {
+        DestSearchConfig tcfg;
+        tcfg.sims = 4;
+        DestSearch trainSearch(2, 1, tcfg, {0.0f, 1.0f});
+        bool threw = false;
+        try { trainSearch.setConditionOverrides(ConditionOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "setConditionOverrides throws in training mode");
+        threw = false;
+        try { trainSearch.setRecordActions(true); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "setRecordActions throws in training mode");
+
+        DestSearch evalSearch(
+            1, 1, tcfg, std::vector<EvalEpisodeSpec>{{static_cast<int>(Stage::Small), 9}});
+        auto expectBadCond = [&](const ConditionOverrides& bad, const char* label) {
+            bool didThrow = false;
+            try { evalSearch.setConditionOverrides(bad); } catch (const std::invalid_argument&) { didThrow = true; }
+            check(didThrow, std::string("setConditionOverrides throws on ") + label);
+        };
+        expectBadCond({0.5, -1.0, -1.0}, "timeSlack < 1");
+        expectBadCond({std::numeric_limits<double>::quiet_NaN(), -1.0, -1.0}, "NaN timeSlack");
+        expectBadCond({std::numeric_limits<double>::infinity(), -1.0, -1.0}, "inf timeSlack");
+        expectBadCond({-1.0, 1.5, -1.0}, "monsterChance > 1");
+        expectBadCond({-1.0, 0.99, -1.0}, "monsterChance + potionChance > 1");
+        expectBadCond({-1.0, -1.0, 0.99}, "hazardChance + springChance > 1");
+
+        evalSearch.reset();
+        threw = false;
+        try { evalSearch.setConditionOverrides(ConditionOverrides{}); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "setConditionOverrides throws after reset");
+        threw = false;
+        try { evalSearch.setRecordActions(true); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "setRecordActions throws after reset");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1269,6 +1475,7 @@ int main() {
     testShopSearchReplayAndShopFraction();
     testShopTinyOptimality();
     testSearchShopOverrides();
+    testSearchRecordingAndConditions();
 
     if (g_failures == 0) {
         std::cout << "ALL SEARCH TESTS PASSED\n";

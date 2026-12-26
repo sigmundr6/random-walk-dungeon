@@ -111,6 +111,8 @@ public:
     void setVaryConditions(bool vary);
     void setShopFraction(double fraction);
     void setShopOverrides(const ShopOverrides& overrides);
+    void setConditionOverrides(const ConditionOverrides& overrides);
+    void setRecordActions(bool enabled);
 
     void reset();
 
@@ -136,6 +138,8 @@ public:
     std::vector<Direction> gameRootRoute(int gameIdx, int slot) const;
     std::int8_t gameRootSlotItem(int gameIdx, int slot) const;
     const LevelCache& gameCache(int gameIdx) const;
+    const std::vector<std::int32_t>& gameActions(int gameIdx) const;
+    const std::vector<std::int32_t>& gameDecisionEnds(int gameIdx) const;
 
 private:
     enum class Phase : std::uint8_t {
@@ -282,6 +286,10 @@ private:
         // Per-game diagnostics.
         std::int64_t netEvals = 0;
         std::int64_t totalDecisions = 0;
+
+        // Recorded low-level action log (when setRecordActions(true) in eval mode).
+        std::vector<std::int32_t> actionLog;
+        std::vector<std::int32_t> decisionEnds;
     };
 
     std::uint64_t nextSeed(GameState& g);
@@ -312,6 +320,7 @@ private:
     void backupValueSim(GameState& g, std::int32_t leafNodeIdx);
     void backupPlayoutScore(GameState& g, std::int32_t finalScore);
     void advancePlayout(GameState& g);
+    void recordCommittedSlot(GameState& g, const TreeNode& root, std::size_t cu);
     void commitRootAction(GameState& g, std::int32_t chosen,
                           const std::array<float, kDestSlots>& policy,
                           bool emitDecision, const std::vector<double>& cdf);
@@ -330,6 +339,8 @@ private:
     bool hasReset_ = false;
     DestSearchConfig config_;
     ShopOverrides shopOverrides_{};
+    ConditionOverrides conditionOverrides_{};
+    bool recordActions_ = false;
 
     std::vector<double> stageCdf_;
     std::vector<EvalEpisodeSpec> evalSpecs_;

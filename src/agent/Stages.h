@@ -260,6 +260,49 @@ inline void applyShopOverrides(LevelConfig& config, const ShopOverrides& o) {
     config.shops.priceGrowth = o.priceGrowth;
 }
 
+// Evaluation-only condition overrides (negative = keep the stage's value).
+struct ConditionOverrides {
+    double timeSlack = -1.0;
+    double monsterChance = -1.0;
+    double hazardChance = -1.0;
+};
+
+inline void validateConditionOverrides(const ConditionOverrides& o) {
+    if (!std::isfinite(o.timeSlack)) {
+        throw std::invalid_argument("condition overrides: timeSlack must be finite");
+    }
+    if (o.timeSlack >= 0.0 && o.timeSlack < 1.0) {
+        throw std::invalid_argument("condition overrides: timeSlack must be at least 1");
+    }
+    if (!std::isfinite(o.monsterChance)) {
+        throw std::invalid_argument("condition overrides: monsterChance must be finite");
+    }
+    if (o.monsterChance >= 0.0 && o.monsterChance > 1.0) {
+        throw std::invalid_argument("condition overrides: monsterChance must be in [0, 1]");
+    }
+    if (!std::isfinite(o.hazardChance)) {
+        throw std::invalid_argument("condition overrides: hazardChance must be finite");
+    }
+    if (o.hazardChance >= 0.0 && o.hazardChance > 1.0) {
+        throw std::invalid_argument("condition overrides: hazardChance must be in [0, 1]");
+    }
+}
+
+inline void applyConditionOverrides(LevelConfig& config, const ConditionOverrides& o) {
+    validateConditionOverrides(o);
+    if (o.timeSlack >= 0.0) config.timeSlack = o.timeSlack;
+    if (o.monsterChance >= 0.0) config.monsterChance = o.monsterChance;
+    if (o.hazardChance >= 0.0) config.hazardChance = o.hazardChance;
+    if (!(config.monsterChance + config.potionChance <= 1.0)) {
+        throw std::invalid_argument(
+            "condition overrides: monsterChance + potionChance must be at most 1");
+    }
+    if (!(config.hazardChance + config.springChance <= 1.0)) {
+        throw std::invalid_argument(
+            "condition overrides: hazardChance + springChance must be at most 1");
+    }
+}
+
 inline int findStageIndex(std::string_view name) {
     const auto& stages = allStages();
     for (std::size_t i = 0; i < stages.size(); ++i) {

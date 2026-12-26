@@ -1,0 +1,212 @@
+<div class="dungeon" data-mode="play">
+  <div class="dungeon-topbar">
+    <div class="dungeon-mode-tabs" role="group" aria-label="Board mode">
+      <button type="button" class="dungeon-mode-btn is-active" data-role="mode-play" aria-pressed="true">Play yourself</button>
+      <button type="button" class="dungeon-mode-btn" data-role="mode-watch" aria-pressed="false">Watch the agent</button>
+    </div>
+    <div class="dungeon-topbar-info">
+      <span class="dungeon-meta" data-role="dungeon-meta">Loading dungeon...</span>
+    </div>
+  </div>
+
+  <div class="dungeon-error" data-role="error-line" role="alert" hidden></div>
+
+  <div class="dungeon-play" data-role="play-view">
+    <div class="dungeon-play-main">
+      <div class="dungeon-map-toolbar" aria-label="Map controls">
+        <div class="dungeon-btn-group">
+          <button type="button" class="dungeon-btn" data-role="play-zoom-out" aria-label="Zoom out">-</button>
+          <span class="dungeon-zoom-label" data-role="play-zoom-label">32 px</span>
+          <button type="button" class="dungeon-btn" data-role="play-zoom-in" aria-label="Zoom in">+</button>
+        </div>
+        <button type="button" class="dungeon-btn" data-role="play-overview" aria-pressed="false">Whole map</button>
+        <button type="button" class="dungeon-btn" data-role="play-costs" aria-pressed="false">All costs</button>
+        <button type="button" class="dungeon-btn" data-role="play-restart">Restart</button>
+      </div>
+
+      <div class="dungeon-canvas-wrap dungeon-play-canvas-wrap" data-role="play-canvas-wrap">
+        <canvas class="dungeon-canvas" data-role="play-canvas" aria-label="Dungeon map"></canvas>
+
+        <div class="dungeon-tooltip" data-role="play-tooltip" hidden></div>
+
+        <div class="dungeon-shop-bar" data-role="shop-bar" hidden>
+          <button type="button" class="dungeon-shop-btn" data-role="shop-btn-0" aria-label="Buy time"></button>
+          <button type="button" class="dungeon-shop-btn" data-role="shop-btn-1" aria-label="Buy health"></button>
+        </div>
+
+        <div class="dungeon-banner-scrim" data-role="play-banner" hidden>
+          <div class="dungeon-banner" data-role="play-banner-box">
+            <div class="dungeon-banner-title" data-role="banner-title"></div>
+            <div class="dungeon-banner-detail" data-role="banner-detail"></div>
+            <div class="dungeon-banner-sub" data-role="banner-sub" role="status" aria-live="polite"></div>
+            <div class="dungeon-banner-actions">
+              <button type="button" class="dungeon-btn dungeon-btn-accent" data-role="banner-restart">Try again</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dungeon-dpad" aria-label="Direction pad">
+          <div class="dungeon-dpad-row">
+            <button type="button" class="dungeon-dpad-btn" data-role="dpad-up" aria-label="Move up">&#9650;</button>
+          </div>
+          <div class="dungeon-dpad-row">
+            <button type="button" class="dungeon-dpad-btn" data-role="dpad-left" aria-label="Move left">&#9664;</button>
+            <button type="button" class="dungeon-dpad-btn" data-role="dpad-down" aria-label="Move down">&#9660;</button>
+            <button type="button" class="dungeon-dpad-btn" data-role="dpad-right" aria-label="Move right">&#9654;</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="dungeon-panel" aria-label="Run status">
+      <div class="dungeon-stat-block">
+        <div class="dungeon-bar-row">
+          <span class="dungeon-bar-label">Time</span>
+          <span class="dungeon-bar-nums" data-role="play-time-nums">0 / 0</span>
+        </div>
+        <div class="dungeon-bar-track">
+          <div class="dungeon-bar-fill" data-role="play-time-fill"></div>
+        </div>
+      </div>
+
+      <div class="dungeon-stat-block">
+        <div class="dungeon-bar-row">
+          <span class="dungeon-bar-label">Health</span>
+          <span class="dungeon-bar-nums" data-role="play-health-nums">0 / 0</span>
+        </div>
+        <div class="dungeon-bar-track">
+          <div class="dungeon-bar-fill" data-role="play-health-fill"></div>
+          <div class="dungeon-bar-over" data-role="play-health-over" hidden></div>
+        </div>
+      </div>
+
+      <div class="dungeon-divider"></div>
+
+      <div class="dungeon-gold-row">
+        <span class="dungeon-coin-dot" aria-hidden="true"></span>
+        <span class="dungeon-gold-val" data-role="play-gold">0</span>
+        <span class="dungeon-gold-label">gold</span>
+      </div>
+
+      <div class="dungeon-last-move-wrap">
+        <div class="dungeon-section-label">Last move</div>
+        <div class="dungeon-last-move" data-role="play-last-move">(none)</div>
+      </div>
+
+      <div class="dungeon-minimap-wrap">
+        <canvas class="dungeon-minimap" data-role="play-minimap" aria-label="Dungeon minimap"></canvas>
+      </div>
+
+      <div class="dungeon-results" data-role="play-results" hidden>
+        <div class="dungeon-section-label">Results</div>
+        <table class="dungeon-results-table">
+          <tbody>
+            <tr>
+              <td>You (best)</td>
+              <td class="dungeon-num" data-role="res-you">-</td>
+            </tr>
+            <tr>
+              <td>Agent</td>
+              <td class="dungeon-num" data-role="res-agent">-</td>
+            </tr>
+            <tr>
+              <td>Greedy player</td>
+              <td class="dungeon-num" data-role="res-greedy">-</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="dungeon-legend" aria-label="Map legend">
+        <div class="dungeon-section-label">Legend</div>
+        <div class="dungeon-legend-grid">
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-monster"></i>Monster</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-potion"></i>Potion</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-gold"></i>Gold</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-exit"></i>Exit</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-shop"></i>Shop</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-hazard"></i>Hazard</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-spring"></i>Spring</span>
+          <span class="dungeon-legend-item"><i class="dungeon-sw dungeon-sw-oneway"></i>One-way</span>
+        </div>
+      </div>
+
+      <div class="dungeon-panel-footer">
+        <span data-role="play-seed">Seed -</span>
+        <span class="dungeon-muted">R: restart</span>
+      </div>
+    </aside>
+  </div>
+
+  <div class="dungeon-watch" data-role="watch-view" hidden>
+    <div class="dungeon-watch-controls" aria-label="Playback controls">
+      <div class="dungeon-btn-group">
+        <button type="button" class="dungeon-btn" data-role="watch-step-back" aria-label="Step backward">|&lt;</button>
+        <button type="button" class="dungeon-btn dungeon-btn-accent" data-role="watch-toggle" aria-label="Play or pause">Play</button>
+        <button type="button" class="dungeon-btn" data-role="watch-step-fwd" aria-label="Step forward">&gt;|</button>
+        <button type="button" class="dungeon-btn" data-role="watch-end" aria-label="Jump to end">&gt;&gt;|</button>
+      </div>
+
+      <label class="dungeon-speed-wrap">
+        <span class="dungeon-muted">Speed</span>
+        <select class="dungeon-select" data-role="watch-speed" aria-label="Playback speed">
+          <option value="2">Slow</option>
+          <option value="6" selected>Normal</option>
+          <option value="20">Fast</option>
+          <option value="60">Very fast</option>
+        </select>
+      </label>
+
+      <div class="dungeon-slider-wrap">
+        <input type="range" class="dungeon-slider" data-role="watch-slider" min="0" max="0" step="1" value="0" aria-label="Time spent" />
+        <span class="dungeon-clock-label" data-role="watch-clock">0 / 0 time</span>
+      </div>
+
+      <div class="dungeon-btn-group">
+        <button type="button" class="dungeon-btn" data-role="watch-zoom-out" aria-label="Zoom out both maps">-</button>
+        <span class="dungeon-zoom-label" data-role="watch-zoom-label">32 px</span>
+        <button type="button" class="dungeon-btn" data-role="watch-zoom-in" aria-label="Zoom in both maps">+</button>
+      </div>
+
+      <span class="dungeon-agent-badge" data-role="watch-agent-mode">Quick</span>
+    </div>
+
+    <div class="dungeon-watch-status" data-role="watch-summary" role="status" aria-live="polite"></div>
+
+    <div class="dungeon-watch-grid">
+      <section class="dungeon-watch-card" aria-label="Trained agent">
+        <header class="dungeon-watch-head">
+          <h3 class="dungeon-watch-title">Trained agent</h3>
+          <span class="dungeon-status-pill" data-role="watch-agent-status" role="status" aria-live="polite">Waiting</span>
+        </header>
+        <div class="dungeon-watch-stats">
+          <span>Time <strong data-role="wa-time">0 / 0</strong></span>
+          <span>HP <strong data-role="wa-hp">0 / 0</strong></span>
+          <span class="dungeon-gold-inline">Gold <strong data-role="wa-gold">0</strong></span>
+          <span>Bought <strong data-role="wa-bought">0</strong></span>
+        </div>
+        <div class="dungeon-canvas-wrap dungeon-watch-canvas-wrap">
+          <canvas class="dungeon-canvas" data-role="watch-agent-canvas" aria-label="Trained agent map"></canvas>
+          <div class="dungeon-corner-badge" data-role="wa-final" hidden></div>
+        </div>
+      </section>
+
+      <section class="dungeon-watch-card" aria-label="Greedy player">
+        <header class="dungeon-watch-head">
+          <h3 class="dungeon-watch-title">Greedy player</h3>
+          <span class="dungeon-status-pill" data-role="watch-greedy-status">Ready</span>
+        </header>
+        <div class="dungeon-watch-stats">
+          <span>Time <strong data-role="wg-time">0 / 0</strong></span>
+          <span>HP <strong data-role="wg-hp">0 / 0</strong></span>
+          <span class="dungeon-gold-inline">Gold <strong data-role="wg-gold">0</strong></span>
+          <span>Bought <strong data-role="wg-bought">0</strong></span>
+        </div>
+        <div class="dungeon-canvas-wrap dungeon-watch-canvas-wrap">
+          <canvas class="dungeon-canvas" data-role="watch-greedy-canvas" aria-label="Greedy player map"></canvas>
+          <div class="dungeon-corner-badge" data-role="wg-final" hidden></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>

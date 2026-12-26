@@ -37,6 +37,36 @@ Pass a seed to replay a dungeon: `build/dungeon 12345`.
 
 Point the mouse at a floor tile to see its details and leaving costs.
 
+## Web demo
+
+Play in the browser or watch the trained agent side by side against the greedy player
+using the same C++ dungeon rules and checkpoints.
+
+Set up the demo environment once (using `uv`):
+
+```
+uv venv demo/.venv --python 3.12
+uv pip install --python demo/.venv/Scripts/python.exe -r demo/requirements.txt
+```
+
+Build the project so `build/dungeon_env.dll` exists, then run:
+
+```
+demo/.venv/Scripts/python.exe demo/app.py
+```
+
+Pass `--no-browser` to avoid opening a browser tab automatically.
+Use `DUNGEON_DEMO_CHECKPOINT` (default `runs/shops/last.pt`), `DUNGEON_DEMO_DEVICE`
+(default `cpu`, which is as fast as `cuda` for one game at a time), or
+`GRADIO_SERVER_PORT` (default `7860`) to override defaults.
+
+Run the demo checks with:
+
+```
+demo/.venv/Scripts/python.exe demo/test_demo.py
+node demo/board/test_rules.mjs
+```
+
 ## Tile legend
 
 | Visual | Meaning |
@@ -457,4 +487,5 @@ levels (seeds from 0). Search uses 4 look-aheads per choice (`--sims 4 --top 4 -
 - `src/render`: theme colors, font loading, shape icons, map view, and side panel/HUD
 - `src/game`: input handling, game state, and window loop
 - `learn`: Python `ctypes` wrapper (`dungeon_env.py`), `DungeonNet` (`model.py`), PPO (`ppo.py`), training CLI (`train.py`), evaluator (`evaluate.py`), tests (`test_env.py`, `test_learn.py`), and search-based training (`dest_search.py`, `train_search.py`, `test_search_train.py`)
+- `demo`: Gradio web demo (`app.py`, `engine.py`, `runner.py`, `test_demo.py`) and browser board (`board/`)
 - `tests`: checks that run without a window (`dungeon_tests`, `agent_tests`, `env_tests`)

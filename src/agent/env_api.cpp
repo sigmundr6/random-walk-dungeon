@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <exception>
 #include <string>
 #include <thread>
@@ -53,9 +54,150 @@ struct DungeonDestSearch {
 namespace {
 
 thread_local std::string g_lastError;
+thread_local std::string g_levelJson;
 
 void setError(const std::string& msg) { g_lastError = msg; }
 void clearError() { g_lastError.clear(); }
+
+ConditionOverrides convertConditionOverrides(const DungeonConditions* c) {
+    ConditionOverrides out;
+    if (!c) return out;
+    out.timeSlack = c->time_slack;
+    out.monsterChance = c->monster_chance;
+    out.hazardChance = c->hazard_chance;
+    return out;
+}
+
+Level generateWithConditions(int stage, std::uint64_t seed, const DungeonConditions* conditions) {
+    LevelConfig cfg = stageConfig(stage);
+    if (conditions) {
+        applyConditionOverrides(cfg, convertConditionOverrides(conditions));
+    }
+    return generateLevel(seed, cfg);
+}
+
+void writeTraceRow(int32_t* dst, const State& s) {
+    dst[0] = static_cast<int32_t>(s.position.x);
+    dst[1] = static_cast<int32_t>(s.position.y);
+    dst[2] = static_cast<int32_t>(s.timeLeft);
+    dst[3] = static_cast<int32_t>(s.health);
+    dst[4] = static_cast<int32_t>(s.gold);
+    dst[5] = static_cast<int32_t>(s.status);
+}
+
+std::string serializeLevelJson(const Level& level) {
+    const Dungeon& d = level.dungeon();
+    const int w = d.width();
+    const int h = d.height();
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+
+    int64_t totalGold = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const Position p{x, y};
+            if (d.isWalkable(p)) {
+                totalGold += level.contents(p).gold;
+            }
+        }
+    }
+
+    std::string out;
+    out.reserve(n * 16 + 256);
+    out += "{\"width\":";
+    out += std::to_string(w);
+    out += ",\"height\":";
+    out += std::to_string(h);
+    out += ",\"start\":[";
+    out += std::to_string(level.start().x);
+    out += ',';
+    out += std::to_string(level.start().y);
+    out += "],\"exit\":[";
+    out += std::to_string(level.exit().x);
+    out += ',';
+    out += std::to_string(level.exit().y);
+    out += "],\"maxHealth\":";
+    out += std::to_string(level.maxHealth());
+    out += ",\"timeLimit\":";
+    out += std::to_string(level.timeLimit());
+    out += ",\"totalGold\":";
+    out += std::to_string(totalGold);
+
+    out += ",\"tiles\":[";
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (x != 0 || y != 0) out += ',';
+            const Tile t = d.at({x, y});
+            const int code = (t == Tile::Wall) ? 1 : (t == Tile::Floor ? 2 : 0);
+            out += static_cast<char>('0' + code);
+        }
+    }
+
+    out += "],\"env\":[";
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (x != 0 || y != 0) out += ',';
+            out += std::to_string(level.contents({x, y}).environment);
+        }
+    }
+
+    out += "],\"enc\":[";
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (x != 0 || y != 0) out += ',';
+            out += std::to_string(level.contents({x, y}).encounter);
+        }
+    }
+
+    out += "],\"gold\":[";
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (x != 0 || y != 0) out += ',';
+            out += std::to_string(level.contents({x, y}).gold);
+        }
+    }
+
+    out += "],\"cost\":[";
+    bool firstCost = true;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const Position p{x, y};
+            for (const Direction dir : kAllDirections) {
+                if (!firstCost) out += ',';
+                firstCost = false;
+                const int c = level.travelTime(p, dir);
+                out += (c == kImpassable) ? "-1" : std::to_string(c);
+            }
+        }
+    }
+
+    out += "],\"shops\":[";
+    const auto& shops = level.shops();
+    for (std::size_t s = 0; s < shops.size(); ++s) {
+        if (s != 0) out += ',';
+        const Shop& shop = shops[s];
+        out += "{\"x\":";
+        out += std::to_string(shop.position.x);
+        out += ",\"y\":";
+        out += std::to_string(shop.position.y);
+        out += ",\"offers\":[";
+        for (int i = 0; i < kShopItems; ++i) {
+            if (i != 0) out += ',';
+            const ShopOffer& offer = shop.offers[static_cast<std::size_t>(i)];
+            out += "{\"amount\":";
+            out += std::to_string(offer.amount);
+            out += ",\"price\":";
+            out += std::to_string(offer.price);
+            out += ",\"priceStep\":";
+            out += std::to_string(offer.priceStep);
+            out += ",\"stock\":";
+            out += std::to_string(offer.stock);
+            out += '}';
+        }
+        out += "]}";
+    }
+    out += "]}";
+    return out;
+}
 
 int runGreedyOnLevel(int stage, std::uint64_t seed) {
     const Level level = generateLevel(seed, stageConfig(stage));
@@ -716,6 +858,191 @@ DUNGEON_API int dungeon_search_set_shop_overrides(DungeonDestSearch* search,
     try {
         search->impl.setShopOverrides(convertShopOverrides(overrides));
         return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_set_conditions(DungeonDestSearch* search,
+                                              const DungeonConditions* conditions) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setConditionOverrides(convertConditionOverrides(conditions));
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_set_record_actions(DungeonDestSearch* search, int enabled) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    try {
+        search->impl.setRecordActions(enabled != 0);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_actions(DungeonDestSearch* search, int game, int32_t* out,
+                                       int capacity) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    if (game < 0 || game >= search->impl.numGames()) {
+        setError("game index out of range");
+        return -1;
+    }
+    if (capacity < 0) {
+        setError("capacity must be non-negative");
+        return -1;
+    }
+    if (capacity > 0 && !out) {
+        setError("out must not be null when capacity > 0");
+        return -1;
+    }
+    try {
+        const auto& log = search->impl.gameActions(game);
+        const int total = static_cast<int>(log.size());
+        const int n = std::min(total, capacity);
+        if (n > 0) {
+            std::memcpy(out, log.data(), static_cast<std::size_t>(n) * sizeof(int32_t));
+        }
+        return total;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_search_decision_ends(DungeonDestSearch* search, int game, int32_t* out,
+                                             int capacity) {
+    clearError();
+    if (!search) {
+        setError("search is null");
+        return -1;
+    }
+    if (game < 0 || game >= search->impl.numGames()) {
+        setError("game index out of range");
+        return -1;
+    }
+    if (capacity < 0) {
+        setError("capacity must be non-negative");
+        return -1;
+    }
+    if (capacity > 0 && !out) {
+        setError("out must not be null when capacity > 0");
+        return -1;
+    }
+    try {
+        const auto& ends = search->impl.gameDecisionEnds(game);
+        const int total = static_cast<int>(ends.size());
+        const int n = std::min(total, capacity);
+        if (n > 0) {
+            std::memcpy(out, ends.data(), static_cast<std::size_t>(n) * sizeof(int32_t));
+        }
+        return total;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API const char* dungeon_level_json(int stage, uint64_t seed,
+                                           const DungeonConditions* conditions) {
+    clearError();
+    try {
+        const Level level = generateWithConditions(stage, seed, conditions);
+        g_levelJson = serializeLevelJson(level);
+        return g_levelJson.c_str();
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return nullptr;
+    }
+}
+
+DUNGEON_API int dungeon_greedy_actions(int stage, uint64_t seed,
+                                       const DungeonConditions* conditions, int32_t* out,
+                                       int capacity) {
+    clearError();
+    if (capacity < 0) {
+        setError("capacity must be non-negative");
+        return -1;
+    }
+    if (capacity > 0 && !out) {
+        setError("out must not be null when capacity > 0");
+        return -1;
+    }
+    try {
+        const Level level = generateWithConditions(stage, seed, conditions);
+        State state = level.initialState();
+        GreedyPlayer player;
+        std::vector<int32_t> actions;
+        while (state.status == Status::Exploring) {
+            const Direction move = player.nextMove(level, state);
+            if (!level.step(state, move)) break;
+            actions.push_back(static_cast<int32_t>(move));
+        }
+        const int total = static_cast<int>(actions.size());
+        const int n = std::min(total, capacity);
+        if (n > 0) {
+            std::memcpy(out, actions.data(), static_cast<std::size_t>(n) * sizeof(int32_t));
+        }
+        return total;
+    } catch (const std::exception& e) {
+        setError(e.what());
+        return -1;
+    }
+}
+
+DUNGEON_API int dungeon_replay(int stage, uint64_t seed, const DungeonConditions* conditions,
+                               const int32_t* actions, int count, int32_t* trace_out) {
+    clearError();
+    if (count < 0) {
+        setError("count must be non-negative");
+        return -1;
+    }
+    if (count > 0 && !actions) {
+        setError("actions must not be null when count > 0");
+        return -1;
+    }
+    if (!trace_out) {
+        setError("trace_out must not be null");
+        return -1;
+    }
+    try {
+        const Level level = generateWithConditions(stage, seed, conditions);
+        State state = level.initialState();
+        writeTraceRow(trace_out, state);
+        int applied = 0;
+        for (int i = 0; i < count; ++i) {
+            const int32_t a = actions[i];
+            bool ok = false;
+            if (a >= 0 && a <= 3) {
+                ok = level.step(state, static_cast<Direction>(a));
+            } else if (a == 4) {
+                ok = level.buy(state, ShopItem::Time);
+            } else if (a == 5) {
+                ok = level.buy(state, ShopItem::Health);
+            }
+            if (!ok) break;
+            ++applied;
+            writeTraceRow(trace_out + static_cast<std::size_t>(applied) * 6, state);
+        }
+        return applied;
     } catch (const std::exception& e) {
         setError(e.what());
         return -1;

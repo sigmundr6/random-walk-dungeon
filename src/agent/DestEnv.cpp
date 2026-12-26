@@ -231,8 +231,12 @@ void DestEnv::startEpisode(EnvSlot& slot, std::int32_t stage, std::uint64_t leve
 }
 
 State DestSlot::loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions,
-                          double shopFraction, const ShopOverrides* shopOverrides) {
+                          double shopFraction, const ShopOverrides* shopOverrides,
+                          const ConditionOverrides* conditionOverrides) {
     LevelConfig cfg = trainingConfig(stage, levelSeed, varyConditions, shopFraction);
+    if (conditionOverrides) {
+        applyConditionOverrides(cfg, *conditionOverrides);
+    }
     if (shopOverrides) {
         applyShopOverrides(cfg, *shopOverrides);
         buyingDisabled = shopOverrides->buyingDisabled;

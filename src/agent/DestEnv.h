@@ -188,7 +188,8 @@ struct DestSlot {
 
     // Generates and caches a level (returns initial state).
     State loadLevel(std::int32_t stage, std::uint64_t levelSeed, bool varyConditions,
-                    double shopFraction = 0.0, const ShopOverrides* shopOverrides = nullptr);
+                    double shopFraction = 0.0, const ShopOverrides* shopOverrides = nullptr,
+                    const ConditionOverrides* conditionOverrides = nullptr);
 
     // Writes near/far/numbers observations for any state of the currently loaded level.
     void writeObservation(const State& state, float* nearOut, float* farOut, float* numbersOut);

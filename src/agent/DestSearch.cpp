@@ -240,6 +240,31 @@ void DestSearch::setShopOverrides(const ShopOverrides& overrides) {
     shopOverrides_ = overrides;
 }
 
+void DestSearch::setConditionOverrides(const ConditionOverrides& overrides) {
+    if (!evalMode_) {
+        throw std::invalid_argument("Cannot set condition overrides outside evaluation mode");
+    }
+    if (hasReset_) {
+        throw std::invalid_argument("Cannot set condition overrides after reset");
+    }
+    validateConditionOverrides(overrides);
+    for (const EvalEpisodeSpec& spec : evalSpecs_) {
+        LevelConfig cfg = stageConfig(spec.stage);
+        applyConditionOverrides(cfg, overrides);
+    }
+    conditionOverrides_ = overrides;
+}
+
+void DestSearch::setRecordActions(bool enabled) {
+    if (!evalMode_) {
+        throw std::invalid_argument("Cannot record actions outside evaluation mode");
+    }
+    if (hasReset_) {
+        throw std::invalid_argument("Cannot set record actions after reset");
+    }
+    recordActions_ = enabled;
+}
+
 std::uint64_t DestSearch::nextSeed(GameState& g) {
     constexpr std::uint64_t kSpan = std::numeric_limits<std::uint64_t>::max() - kMinTrainSeed;
     return kMinTrainSeed + (splitMix64(g.rngState) % kSpan);
@@ -268,8 +293,11 @@ void DestSearch::startEpisode(GameState& g, std::int32_t stage, std::uint64_t le
     g.episodeVaryConditions = vary;
     g.episodeShopFraction = shopFrac;
     const ShopOverrides* overrides = evalMode_ ? &shopOverrides_ : nullptr;
-    const State initial = g.core.loadLevel(stage, levelSeed, vary, shopFrac, overrides);
+    const ConditionOverrides* condOverrides = evalMode_ ? &conditionOverrides_ : nullptr;
+    const State initial = g.core.loadLevel(stage, levelSeed, vary, shopFrac, overrides, condOverrides);
     g.rewardScale = std::sqrt(25.0f + static_cast<float>(g.core.cache.totalGold));
+    g.actionLog.clear();
+    g.decisionEnds.clear();
     g.moves = 0;
     g.decisions = 0;
     g.damageTaken = 0;
@@ -967,6 +995,26 @@ void DestSearch::compactTreeFrom(GameState& g, std::int32_t newRootIdx) {
     g.rootIdx = 0;
 }
 
+void DestSearch::recordCommittedSlot(GameState& g, const TreeNode& root, std::size_t cu) {
+    if (!recordActions_) return;
+    const std::uint32_t off = root.routeOffset[cu];
+    const std::uint16_t len = root.routeLen[cu];
+    State sim = root.state;
+    for (std::uint16_t i = 0; i < len; ++i) {
+        const std::uint8_t d = g.routeBytes[off + i];
+        if (!g.core.level.step(sim, static_cast<Direction>(d))) break;
+        g.actionLog.push_back(static_cast<std::int32_t>(d));
+        if (sim.status != Status::Exploring) break;
+    }
+    const std::int8_t item = root.slotItem[cu];
+    if (item >= 0 && sim.status == Status::Exploring) {
+        if (g.core.level.buy(sim, static_cast<ShopItem>(item))) {
+            g.actionLog.push_back(4 + static_cast<std::int32_t>(item));
+        }
+    }
+    g.decisionEnds.push_back(static_cast<std::int32_t>(g.actionLog.size()));
+}
+
 void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
                                   const std::array<float, kDestSlots>& policy,
                                   bool emitDecision, const std::vector<double>& cdf) {
@@ -981,6 +1029,9 @@ void DestSearch::commitRootAction(GameState& g, std::int32_t chosen,
         g.lastDecGold = root.state.gold;
         g.lastDecScale = g.rewardScale;
     }
+
+    // Record low-level actions before any branch clears or compacts nodes/routeBytes.
+    recordCommittedSlot(g, root, cu);
 
     const std::uint16_t routeLen = root.routeLen[cu];
     g.moves += static_cast<std::int32_t>(routeLen);
@@ -1603,4 +1654,12 @@ std::int8_t DestSearch::gameRootSlotItem(int gameIdx, int slot) const {
 
 const LevelCache& DestSearch::gameCache(int gameIdx) const {
     return games_[static_cast<std::size_t>(gameIdx)].core.cache;
+}
+
+const std::vector<std::int32_t>& DestSearch::gameActions(int gameIdx) const {
+    return games_[static_cast<std::size_t>(gameIdx)].actionLog;
+}
+
+const std::vector<std::int32_t>& DestSearch::gameDecisionEnds(int gameIdx) const {
+    return games_[static_cast<std::size_t>(gameIdx)].decisionEnds;
 }

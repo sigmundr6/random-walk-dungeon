@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Random Walk Dungeon — Board Dev Harness</title>
+  <link rel="stylesheet" href="board.css" />
+  <style>
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #0a0b0f;
+      color: #eef1f6;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    .dev-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      background: #161920;
+      border: 1px solid #343a48;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .dev-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #b2baca;
+    }
+    .dev-controls select,
+    .dev-controls input[type="text"] {
+      background: #22252e;
+      color: #eef1f6;
+      border: 1px solid #3c4354;
+      border-radius: 5px;
+      padding: 4px 8px;
+      font-size: 13px;
+    }
+    .dev-controls button {
+      background: #22252e;
+      color: #eef1f6;
+      border: 1px solid #4aa8f8;
+      border-radius: 5px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .dev-controls button:hover {
+      background: #2a4660;
+    }
+    .dev-note {
+      margin-top: 10px;
+      color: #808a9c;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="dev-controls">
+    <label>Size
+      <select id="ctrl-size">
+        <option value="tiny">tiny</option>
+        <option value="small">small</option>
+        <option value="medium" selected>medium</option>
+        <option value="large">large</option>
+        <option value="full">full</option>
+        <option value="huge">huge</option>
+      </select>
+    </label>
+    <label>Danger
+      <select id="ctrl-danger">
+        <option value="low">low</option>
+        <option value="normal" selected>normal</option>
+        <option value="high">high</option>
+      </select>
+    </label>
+    <label>Time
+      <select id="ctrl-time">
+        <option value="short">short</option>
+        <option value="normal" selected>normal</option>
+        <option value="long">long</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="ctrl-shops" checked /> Shops</label>
+    <label>Seed <input type="text" id="ctrl-seed" value="42" size="10" /></label>
+    <button type="button" id="ctrl-new">New dungeon</button>
+    <button type="button" id="ctrl-load">Load this seed</button>
+    <label><input type="checkbox" id="ctrl-lookahead" /> Look-ahead</label>
+    <label><input type="checkbox" id="ctrl-queued" /> Simulate queued</label>
+  </div>
+
+  <div id="board-host"></div>
+  <div class="dev-note">Dev harness using stub server data. Serve over HTTP (e.g. <code>python -m http.server</code> in repo root and open <code>/demo/board/dev.html</code>).</div>
+
+  <script src="rules.js"></script>
+  <script>
+    (function () {
+      const SIZES = {
+        tiny: [7, 7],
+        small: [11, 9],
+        medium: [17, 13],
+        large: [25, 19],
+        full: [39, 27],
+        huge: [55, 39],
+      };
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function generateStubLevel(settings) {
+        const dims = SIZES[settings.size] || SIZES.medium;
+        const w = dims[0];
+        const h = dims[1];
+        const seedNum = Math.max(0, Math.min(99999999, parseInt(settings.seed, 10) || 0));
+        const rng = mulberry32(seedNum * 2654435761 + w * 97 + h * 31 + (settings.shops ? 1 : 0));
+
+        const count = w * h;
+        const tiles = new Array(count).fill(1); // walls
+        const env = new Array(count).fill(0);
+        const enc = new Array(count).fill(0);
+        const gold = new Array(count).fill(0);
+        const cost = new Array(count * 4).fill(-1);
+
+        // Carve random walk corridors & rooms
+        const start = [Math.floor(w / 2), Math.floor(h / 2)];
+        const idxOf = (x, y) => y * w + x;
+        let wx = start[0];
+        let wy = start[1];
+        tiles[idxOf(wx, wy)] = 2;
+        const targetFloor = Math.floor((w - 2) * (h - 2) * 0.62);
+        let floorCount = 1;
+        const dx = [0, 0, -1, 1];
+        const dy = [-1, 1, 0, 0];
+
+        let steps = 0;
+        while (floorCount < targetFloor && steps < count * 40) {
+          steps++;
+          const d = Math.floor(rng() * 4);
+          const nx = wx + dx[d];
+          const ny = wy + dy[d];
+          if (nx <= 0 || nx >= w - 1 || ny <= 0 || ny >= h - 1) {
+            wx = start[0];
+            wy = start[1];
+            continue;
+          }
+          wx = nx;
+          wy = ny;
+          if (tiles[idxOf(wx, wy)] !== 2) {
+            tiles[idxOf(wx, wy)] = 2;
+            floorCount++;
+          }
+        }
+
+        // Convert walls with no floor neighbor to Nothing
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            if (tiles[idxOf(x, y)] !== 1) continue;
+            let adj = false;
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let ox = -1; ox <= 1; ox++) {
+                const nx = x + ox;
+                const ny = y + oy;
+                if (nx >= 0 && nx < w && ny >= 0 && ny < h && tiles[idxOf(nx, ny)] === 2) {
+                  adj = true;
+                }
+              }
+            }
+            if (!adj) tiles[idxOf(x, y)] = 0;
+          }
+        }
+
+        const floors = [];
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            if (tiles[idxOf(x, y)] === 2) floors.push([x, y]);
+          }
+        }
+
+        // Pick farthest floor from start as exit
+        let exit = floors[floors.length - 1];
+        let bestDist = -1;
+        for (const p of floors) {
+          const d = Math.abs(p[0] - start[0]) + Math.abs(p[1] - start[1]);
+          if (d > bestDist && (p[0] !== start[0] || p[1] !== start[1])) {
+            bestDist = d;
+            exit = p;
+          }
+        }
+
+        // Fill edge costs + occasional one-way passages
+        for (const [x, y] of floors) {
+          const idx = idxOf(x, y);
+          for (let d = 0; d < 4; d++) {
+            const nx = x + dx[d];
+            const ny = y + dy[d];
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h && tiles[idxOf(nx, ny)] === 2) {
+              cost[idx * 4 + d] = 1 + Math.floor(rng() * 4);
+            }
+          }
+        }
+
+        // A few one-way passages on larger maps
+        if (floors.length > 16) {
+          for (let i = 0; i < Math.floor(floors.length * 0.04); i++) {
+            const p = floors[Math.floor(rng() * floors.length)];
+            const d = Math.floor(rng() * 4);
+            const nx = p[0] + dx[d];
+            const ny = p[1] + dy[d];
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h || tiles[idxOf(nx, ny)] !== 2) continue;
+            const opp = [1, 0, 3, 2][d];
+            // Only close reverse if neighbor keeps another exit
+            let exits = 0;
+            for (let k = 0; k < 4; k++) {
+              if (k !== opp && cost[idxOf(nx, ny) * 4 + k] >= 1) exits++;
+            }
+            if (exits >= 2) cost[idxOf(nx, ny) * 4 + opp] = -1;
+          }
+        }
+
+        const dangerMul = settings.danger === "low" ? 0.5 : settings.danger === "high" ? 1.8 : 1.0;
+        const monsterChance = 0.07 * dangerMul;
+        const hazardChance = 0.08 * dangerMul;
+        const shops = [];
+        const occupied = new Set([start[0] + "," + start[1], exit[0] + "," + exit[1]]);
+
+        if (settings.shops && floors.length > 10) {
+          const shopTarget = Math.min(3, Math.max(1, Math.floor(floors.length / 45)));
+          for (let attempt = 0; attempt < 200 && shops.length < shopTarget; attempt++) {
+            const p = floors[Math.floor(rng() * floors.length)];
+            const key = p[0] + "," + p[1];
+            if (occupied.has(key)) continue;
+            occupied.add(key);
+            shops.push({
+              x: p[0],
+              y: p[1],
+              offers: [
+                { amount: 12, price: 8, priceStep: 4, stock: 3 },
+                { amount: 8, price: 10, priceStep: 5, stock: 2 },
+              ],
+            });
+          }
+        }
+
+        let totalGold = 0;
+        for (const [x, y] of floors) {
+          const key = x + "," + y;
+          if (occupied.has(key)) continue;
+          const idx = idxOf(x, y);
+          const r1 = rng();
+          if (r1 < monsterChance) enc[idx] = -(2 + Math.floor(rng() * 7));
+          else if (r1 < monsterChance + 0.08) enc[idx] = 2 + Math.floor(rng() * 6);
+
+          const r2 = rng();
+          if (r2 < hazardChance) env[idx] = -(1 + Math.floor(rng() * 3));
+          else if (r2 < hazardChance + 0.06) env[idx] = 1 + Math.floor(rng() * 3);
+
+          if (rng() < 0.34) {
+            const g = 1 + Math.floor(rng() * 10);
+            gold[idx] = g;
+            totalGold += g;
+          }
+        }
+
+        const timeMul = settings.time === "short" ? 2.5 : settings.time === "long" ? 8.0 : 4.5;
+        const timeLimit = Math.max(18, Math.round(bestDist * timeMul));
+        return {
+          width: w,
+          height: h,
+          start,
+          exit,
+          maxHealth: 20,
+          timeLimit,
+          totalGold,
+          tiles,
+          env,
+          enc,
+          gold,
+          cost,
+          shops,
+        };
+      }
+
+      // Simple BFS to exit (weighted shortest safe-ish path) for stub greedy/agent runs.
+      function findRoute(level, preferGold, buyAtShops) {
+        const s = DungeonRules.initialState(level);
+        const actions = [];
+        const decisionEnds = [];
+        const dx = [0, 0, -1, 1];
+        const dy = [-1, 1, 0, 0];
+
+        function shortestTo(sx, sy, tx, ty) {
+          const visited = new Set([sx + "," + sy]);
+          const q = [{ x: sx, y: sy, path: [] }];
+          while (q.length > 0) {
+            const cur = q.shift();
+            if (cur.x === tx && cur.y === ty) return cur.path;
+            for (let d = 0; d < 4; d++) {
+              const c = level.cost[(cur.y * level.width + cur.x) * 4 + d];
+              if (c < 1) continue;
+              const nx = cur.x + dx[d];
+              const ny = cur.y + dy[d];
+              const k = nx + "," + ny;
+              if (visited.has(k)) continue;
+              visited.add(k);
+              q.push({ x: nx, y: ny, path: cur.path.concat(d) });
+            }
+          }
+          return null;
+        }
+
+        const targets = [];
+        if (preferGold) {
+          for (let y = 0; y < level.height; y++) {
+            for (let x = 0; x < level.width; x++) {
+              const idx = y * level.width + x;
+              if (level.tiles[idx] === 2 && level.gold[idx] >= 6 && (level.env[idx] || 0) >= 0) {
+                targets.push([x, y]);
+              }
+            }
+          }
+          targets.length = Math.min(targets.length, 6);
+        }
+        if (buyAtShops && level.shops.length > 0) {
+          targets.push([level.shops[0].x, level.shops[0].y]);
+        }
+        targets.push(level.exit);
+
+        for (const [tx, ty] of targets) {
+          if (s.status !== 0) break;
+          if (s.timeLeft < Math.abs(s.x - level.exit[0]) + Math.abs(s.y - level.exit[1]) + 10) {
+            const esc = shortestTo(s.x, s.y, level.exit[0], level.exit[1]);
+            if (esc) {
+              for (const d of esc) {
+                if (s.status !== 0 || !DungeonRules.step(level, s, d)) break;
+                actions.push(d);
+              }
+              decisionEnds.push(actions.length);
+            }
+            break;
+          }
+          const path = shortestTo(s.x, s.y, tx, ty);
+          if (!path || path.length === 0) continue;
+          for (const d of path) {
+            if (s.status !== 0 || !DungeonRules.step(level, s, d)) break;
+            actions.push(d);
+          }
+          if (buyAtShops && s.status === 0 && DungeonRules.canBuy(level, s, 0)) {
+            DungeonRules.buy(level, s, 0);
+            actions.push(4);
+          }
+          if (actions.length > 0 && decisionEnds[decisionEnds.length - 1] !== actions.length) {
+            decisionEnds.push(actions.length);
+          }
+        }
+        return { actions, decisionEnds, score: DungeonRules.score(level, s) };
+      }
+
+      const jobs = new Map();
+      let jobCounter = 1;
+      const stubServer = {
+        async load_level(settings) {
+          const clean = {
+            size: settings.size,
+            danger: settings.danger,
+            time: settings.time,
+            shops: !!settings.shops,
+            seed: String(Math.max(0, Math.min(99999999, parseInt(settings.seed, 10) || 0))),
+          };
+          const level = generateStubLevel(clean);
+          const g = findRoute(level, false, false);
+          return { settings: clean, level, greedy: { actions: g.actions, score: g.score } };
+        },
+        async start_agent({ settings, lookahead }) {
+          const level = generateStubLevel(settings);
+          const route = findRoute(level, !!lookahead || true, true);
+          const id = "stub-" + jobCounter++;
+          jobs.set(id, {
+            route,
+            polls: 0,
+            stopped: false,
+            queuedFirst: document.getElementById("ctrl-queued").checked,
+          });
+          return { job: id };
+        },
+        async poll_agent({ job, from }) {
+          const j = jobs.get(job);
+          if (!j || j.stopped) return { actions: [], decisionEnds: [], done: true, score: null, error: null, queued: false };
+          j.polls += 1;
+          if (j.queuedFirst && j.polls <= 5) {
+            return { actions: [], decisionEnds: [], done: false, score: null, error: null, queued: true };
+          }
+          const effectivePolls = j.queuedFirst ? j.polls - 5 : j.polls;
+          const reveal = Math.min(j.route.actions.length, effectivePolls * 2);
+          const actions = j.route.actions.slice(from, reveal);
+          const decisionEnds = j.route.decisionEnds.filter((e) => e <= reveal);
+          const done = reveal >= j.route.actions.length;
+          return {
+            actions,
+            decisionEnds,
+            done,
+            score: done ? j.route.score : null,
+            error: null,
+            queued: false,
+          };
+        },
+        async stop_agent({ job }) {
+          const j = jobs.get(job);
+          if (j) j.stopped = true;
+          return {};
+        },
+        async finish_run({ settings, actions }) {
+          const level = generateStubLevel(settings);
+          const tr = DungeonRules.trace(level, actions);
+          const valid = tr.length === actions.length + 1;
+          const last = tr[tr.length - 1];
+          const gold = last[4];
+          const status = last[5];
+          return { valid, score: status === 1 ? gold + 1 : 0, gold, status };
+        },
+      };
+
+      const host = document.getElementById("board-host");
+      const watchers = {};
+      const props = { value: "" };
+      let nonce = 1;
+
+      function currentValue() {
+        return JSON.stringify({
+          settings: {
+            size: document.getElementById("ctrl-size").value,
+            danger: document.getElementById("ctrl-danger").value,
+            time: document.getElementById("ctrl-time").value,
+            shops: document.getElementById("ctrl-shops").checked,
+            seed: document.getElementById("ctrl-seed").value.trim() || "0",
+          },
+          lookahead: document.getElementById("ctrl-lookahead").checked,
+          nonce: nonce++,
+        });
+      }
+
+      function emit() {
+        props.value = currentValue();
+        const fns = watchers.value || [];
+        for (const fn of fns) fn();
+      }
+
+      function watch(key, fn) {
+        if (!watchers[key]) watchers[key] = [];
+        watchers[key].push(fn);
+      }
+
+      Promise.all([
+        fetch("board.html").then((r) => r.text()),
+        fetch("board.js").then((r) => r.text()),
+      ])
+        .then(([html, js]) => {
+          host.innerHTML = html;
+          props.value = currentValue();
+          const boot = new Function("element", "trigger", "props", "server", "watch", js);
+          boot(host, () => {}, props, stubServer, watch);
+        })
+        .catch((err) => {
+          host.textContent = "Failed to load board files (serve via HTTP): " + err.message;
+        });
+
+      document.getElementById("ctrl-size").addEventListener("change", emit);
+      document.getElementById("ctrl-danger").addEventListener("change", emit);
+      document.getElementById("ctrl-time").addEventListener("change", emit);
+      document.getElementById("ctrl-shops").addEventListener("change", emit);
+      document.getElementById("ctrl-lookahead").addEventListener("change", emit);
+      document.getElementById("ctrl-load").addEventListener("click", emit);
+      document.getElementById("ctrl-new").addEventListener("click", () => {
+        document.getElementById("ctrl-seed").value = String(Math.floor(Math.random() * 100000000));
+        emit();
+      });
+    })();
+  </script>
+</body>
+</html>
