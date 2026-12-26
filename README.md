@@ -64,8 +64,23 @@ Run the demo checks with:
 
 ```
 demo/.venv/Scripts/python.exe demo/test_demo.py
+demo/.venv/Scripts/python.exe demo/test_hosted.py
 node demo/board/test_rules.mjs
 ```
+
+### Hosting
+
+To assemble a self-contained Hugging Face ZeroGPU Space folder in `build/space`
+(using `runs/shops/last.pt` by default, stripped to weights and config only):
+
+```
+demo/.venv/Scripts/python.exe demo/make_space.py
+```
+
+Pass `--checkpoint <path>` to export a different checkpoint. In hosted mode
+(`SPACES_ZERO_GPU=true` or `DUNGEON_DEMO_HOSTED=1`), the quick agent stays on
+CPU, look-ahead runs through a Gradio event on tiny through large dungeons, and
+`demo/build_engine.py` compiles `build/libdungeon_env.so` automatically on Linux.
 
 ## Tile legend
 

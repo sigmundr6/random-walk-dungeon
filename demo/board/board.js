@@ -1358,7 +1358,7 @@
     function startAgentJob(dKey, sObj, useLookahead, autoPlay) {
         const modeKey = useLookahead ? "lookahead" : "quick";
         const existing = getOrInitAgentRun(dKey, modeKey);
-        if (existing && (existing.done || existing.error)) {
+        if (existing && existing.done && !existing.error) {
             if (autoPlay) autoPlayWatch();
             scheduleRender();
             return;
@@ -1367,6 +1367,9 @@
             return;
         }
         stopActiveJob();
+        if (mode === "watch" && modeKey === currentModeKey()) {
+            setError("");
+        }
 
         if (!server || typeof server.start_agent !== "function") {
             setError("Agent server function is unavailable.");
@@ -1376,6 +1379,7 @@
         const seq = ++agentSeq;
         const runObj = {
             modeKey,
+            actualMode: modeKey,
             lookahead: useLookahead,
             actions: [],
             decisionEnds: [],
@@ -1384,6 +1388,7 @@
             queued: false,
             score: null,
             error: null,
+            note: null,
             started: true,
         };
         setAgentRun(dKey, modeKey, runObj);
@@ -1415,7 +1420,18 @@
                     scheduleRender();
                     return;
                 }
+                if (typeof res.note === "string" && res.note) {
+                    runObj.note = res.note;
+                    runObj.actualMode = "quick";
+                }
                 jobState.job = res.job;
+                if (res.event && typeof trigger === "function") {
+                    try {
+                        trigger("submit", { job: res.job });
+                    } catch (_) {
+                        // ignore trigger errors in standalone harnesses
+                    }
+                }
                 scheduleNextPoll(jobState, 0);
             })
             .catch((err) => {
@@ -1679,7 +1695,7 @@
             watchNeedsInitialFit = true;
             if (level && settings) {
                 const run = getOrInitAgentRun(settingsKey, currentModeKey());
-                if (!run) {
+                if (!run || run.error) {
                     watchClock = 0;
                     watchAutoStartedForKey = "";
                     startAgentJob(settingsKey, settings, lookahead, true);
@@ -1751,7 +1767,7 @@
 
                 if (mode === "watch") {
                     const run = getOrInitAgentRun(settingsKey, currentModeKey());
-                    if (!run) {
+                    if (!run || run.error) {
                         startAgentJob(settingsKey, settings, lookahead, true);
                     } else {
                         autoPlayWatch();
@@ -1804,9 +1820,11 @@
             watchAutoStartedForKey = "";
             stopActiveJob();
             const existing = getOrInitAgentRun(settingsKey, currentModeKey());
-            if (!existing || (!existing.done && !existing.error)) {
+            if (!existing || !existing.done || existing.error) {
+                setError("");
                 startAgentJob(settingsKey, settings, lookahead, true);
             } else {
+                setError("");
                 autoPlayWatch();
             }
             scheduleRender();
@@ -2138,8 +2156,9 @@
         dom.watchView.hidden = false;
 
         const modeKey = currentModeKey();
-        dom.watchAgentMode.textContent = lookahead ? "Look-ahead" : "Quick";
         const run = getOrInitAgentRun(settingsKey, modeKey);
+        const shownMode = run && run.actualMode ? run.actualMode : modeKey;
+        dom.watchAgentMode.textContent = shownMode === "lookahead" ? "Look-ahead" : "Quick";
         const greedy = greedyCache.get(settingsKey);
 
         if (level && watchNeedsInitialFit) {
@@ -2265,17 +2284,22 @@
             } else {
                 cmp = "Neither escaped";
             }
-            dom.watchSummary.textContent =
-                "Final scores — Agent: " + aScore + "   Greedy: " + gScore + "   ·   " + cmp;
+            const summaryText =
+                "Final scores: agent " + aScore + ", greedy " + gScore + ". " + cmp + ".";
+            dom.watchSummary.textContent = run.note ? summaryText + " " + run.note : summaryText;
         } else {
             dom.waFinal.hidden = true;
             dom.wgFinal.hidden = true;
             if (run && run.queued) {
-                dom.watchSummary.textContent = "Waiting for another run…";
+                dom.watchSummary.textContent = run.note
+                    ? run.note + " Waiting for another run…"
+                    : "Waiting for another run…";
             } else if (run && run.error) {
                 dom.watchSummary.textContent = run.error;
             } else if (run && !run.done) {
-                dom.watchSummary.textContent = "Thinking…";
+                dom.watchSummary.textContent = run.note ? run.note + " Thinking…" : "Thinking…";
+            } else if (run && run.note) {
+                dom.watchSummary.textContent = run.note;
             } else {
                 dom.watchSummary.textContent = "";
             }

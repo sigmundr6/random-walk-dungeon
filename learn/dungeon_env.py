@@ -25,6 +25,7 @@ def _find_library() -> Path:
         build_dir / "dungeon_env.dll",
         build_dir / "libdungeon_env.dll",
         build_dir / "Release" / "dungeon_env.dll",
+        build_dir / "dungeon_env.so",
         build_dir / "libdungeon_env.so",
         build_dir / "libdungeon_env.dylib",
     ]

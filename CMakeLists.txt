@@ -27,6 +27,7 @@ add_library(dungeon_core STATIC
   src/sim/SafeRoute.cpp
   src/sim/LevelGenerator.cpp)
 target_include_directories(dungeon_core PUBLIC src)
+set_target_properties(dungeon_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set_warnings(dungeon_core)
 
 # Exact solver, reward shaping, greedy player, observations, batched env, and tabular Q-learning (headless).
@@ -42,6 +43,7 @@ add_library(dungeon_agent STATIC
   src/agent/DestSearch.cpp)
 target_include_directories(dungeon_agent PUBLIC src)
 target_link_libraries(dungeon_agent PUBLIC dungeon_core)
+set_target_properties(dungeon_agent PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set_warnings(dungeon_agent)
 
 # Shared C library for Python (ctypes) access to the batched environment.

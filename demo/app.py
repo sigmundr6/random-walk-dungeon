@@ -18,10 +18,23 @@ DEMO_DIR = Path(__file__).resolve().parent
 if str(DEMO_DIR) not in sys.path:
     sys.path.insert(0, str(DEMO_DIR))
 
+import hosting  # noqa: E402
+
+if hosting.HOSTED:
+    try:
+        import spaces  # noqa: F401,E402
+    except ImportError:
+        pass
+
 import gradio as gr  # noqa: E402
 
 import engine  # noqa: E402
 from runner import get_runner  # noqa: E402
+
+if hosting.HOSTED:
+    import gpu_play  # noqa: E402
+
+    hosting.fix_server_function_requests()
 
 BOARD_DIR = DEMO_DIR / "board"
 
@@ -192,6 +205,13 @@ def build_app() -> gr.Blocks:
                 min_width=240,
             )
 
+        if hosting.HOSTED:
+            gr.Markdown(
+                "Look-ahead uses a small daily allowance of free graphics card time per "
+                "visitor and isn't available on full and huge dungeons; the quick agent "
+                "and playing yourself are unlimited."
+            )
+
         board = gr.HTML(
             value=initial_value,
             html_template=board_html,
@@ -208,6 +228,17 @@ def build_app() -> gr.Blocks:
             container=False,
             padding=False,
         )
+
+        if hosting.HOSTED:
+            board.submit(
+                gpu_play.run_event,
+                inputs=None,
+                outputs=None,
+                show_progress="hidden",
+                concurrency_limit=4,
+                trigger_mode="multiple",  # A new dungeon may start a run while the last one is stopping.
+                queue=True,
+            )
 
         with gr.Accordion("How to play", open=False):
             gr.Markdown(HOW_TO_PLAY_MD)
@@ -252,6 +283,9 @@ def build_app() -> gr.Blocks:
             show_progress="hidden",
         )
 
+        if hosting.HOSTED:
+            demo.queue(max_size=32)
+
     return demo
 
 
@@ -264,14 +298,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
     demo = build_app()
-    demo.launch(
-        server_name="127.0.0.1",
-        server_port=port,
-        share=False,
-        inbrowser=not args.no_browser,
-    )
+    if hosting.HOSTED:
+        demo.launch()
+    else:
+        port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
+        demo.launch(
+            server_name="127.0.0.1",
+            server_port=port,
+            share=False,
+            inbrowser=not args.no_browser,
+        )
     return 0
 
 
